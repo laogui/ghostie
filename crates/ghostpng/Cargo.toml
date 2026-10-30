@@ -17,7 +17,7 @@ tempfile = "3"
 [package.metadata.bundle]
 name = "GhostPNG"
 identifier = "com.geekg.ghostpng"
-icon = ["../../assets/icon.png"]
+icon = ["assets/icon.icns", "assets/icon.ico", "assets/icons/icon-32.png", "assets/icons/icon-128.png", "assets/icons/icon-256.png", "assets/icons/icon-512.png", "assets/icons/icon-1024.png"]
 version = "0.1.0"
 copyright = "Copyright © 2026 ghostpng contributors. MIT License."
 short_description = "无损 PNG 优化与图片压缩"

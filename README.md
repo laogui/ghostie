@@ -67,13 +67,7 @@ cargo install cargo-bundle
 cargo bundle -p ghostpng --release
 ```
 
-产物一般在 `target/release/bundle/osx/ghostpng.app`。macOS 正式图标更适合 `.icns`：把 128px（以及 16/32/128/256/512）的 PNG 放进一个 `icon.iconset`，然后：
-
-```bash
-iconutil -c icns assets/icon.iconset -o assets/icon.icns
-```
-
-再把 `Cargo.toml` 里的 `icon` 换成这个 `.icns`。本仓库附的是一张纯色 PNG，方便先跑起来，上架前请换成正式图标。
+产物一般在 `target/release/bundle/osx/ghostpng.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
 
 Windows 上 `cargo bundle` 打的是安装包所需的目录；Linux 是 `.deb` 一类的包，取决于 cargo-bundle 的版本。三个平台的窗口代码是同一套，GPU 后端分别是 Metal、Vulkan 和 DirectX/Vulkan（由 GPUI 选择）。
 

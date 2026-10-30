@@ -23,9 +23,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, div, img, px, relative, rgb, size, App, Bounds, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyBinding, MouseButton, ObjectFit, PathPromptOptions, SharedString, Subscription,
-    Task, Window, WindowAppearance, WindowBounds, WindowOptions,
+    actions, deferred, div, img, px, relative, rgb, size, App, Bounds, Entity, ExternalPaths,
+    FocusHandle, Focusable, KeyBinding, MouseButton, ObjectFit, PathPromptOptions, SharedString,
+    Subscription, Task, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
 actions!(ghostpng, [PasteClipboard]);
@@ -809,14 +809,6 @@ impl GhostApp {
 
     fn poll_jobs(&mut self) -> bool {
         let mut changed = false;
-        for file in &mut self.files {
-            if let RowStatus::Running { shown } = &mut file.status {
-                if *shown < 0.82 {
-                    *shown = (*shown + 0.01).min(0.82);
-                    changed = true;
-                }
-            }
-        }
         let mut probe_batch = Vec::new();
         self.probes.retain(|rx| loop {
             match rx.try_recv() {
@@ -981,31 +973,31 @@ impl GhostApp {
         let pct = if original == 0 {
             None
         } else {
-            Some(format_saved_percent(original, produced))
+            Some(size_change_label(original, produced))
         };
         let change = if original >= produced {
             format!("共节省 {}", format_bytes(original - produced))
         } else {
             format!("共增加 {}", format_bytes(produced - original))
         };
-        (format!("已完成 {done} / {total} · {change}"), pct)
+        (format!("已处理 {done} / {total} · {change}"), pct)
     }
 
     fn overall(&self) -> f32 {
         if self.files.is_empty() {
             return 0.0;
         }
-        let sum: f32 = self
+        let processed = self
             .files
             .iter()
-            .map(|file| match &file.status {
-                RowStatus::Running { shown } => *shown,
-                RowStatus::Done { .. } | RowStatus::Failed { .. } => 1.0,
-                RowStatus::Probing => 0.02,
-                RowStatus::Pending | RowStatus::Cancelled => 0.0,
+            .filter(|file| {
+                matches!(
+                    file.status,
+                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
+                )
             })
-            .sum();
-        sum / self.files.len() as f32
+            .count();
+        processed as f32 / self.files.len() as f32
     }
 }
 
@@ -1076,7 +1068,9 @@ impl Render for GhostApp {
                     .child(settings),
             )
             .child(footer)
-            .when_some(theme, |el, theme| el.child(theme))
+            .when_some(theme, |el, theme| {
+                el.child(deferred(theme).with_priority(20))
+            })
     }
 }
 
@@ -1113,6 +1107,7 @@ impl GhostApp {
     ) -> impl IntoElement {
         let current = self.config.theme.clone();
         div()
+            .occlude()
             .absolute()
             .top(px(40.))
             .right(px(12.))
@@ -1257,6 +1252,16 @@ impl GhostApp {
         palette: &Palette,
     ) -> impl IntoElement {
         let progress = self.overall();
+        let processed = self
+            .files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.status,
+                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
+                )
+            })
+            .count();
         v_flex()
             .rounded(px(14.))
             .border_1()
@@ -1273,7 +1278,14 @@ impl GhostApp {
                         div()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child(format!("{} 个文件", self.files.len())),
+                            .child(if self.running {
+                                format!(
+                                    "正在压缩 · 已处理 {processed} / {} 个文件",
+                                    self.files.len()
+                                )
+                            } else {
+                                format!("{} 个文件", self.files.len())
+                            }),
                     )
                     .child(
                         h_flex()
@@ -1305,13 +1317,15 @@ impl GhostApp {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .h(px(3.))
-                    .w_full()
-                    .bg(rgb(palette.track))
-                    .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent))),
-            )
+            .when(self.running, |el| {
+                el.child(
+                    div()
+                        .h(px(3.))
+                        .w_full()
+                        .bg(rgb(palette.track))
+                        .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent))),
+                )
+            })
             .child(
                 div()
                     .id("file-rows")
@@ -1522,11 +1536,7 @@ impl GhostApp {
                                         .child("压缩等级 Compression Level"),
                                 )
                                 .child(
-                                    Button::new("info-level")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Info)
-                                        .tooltip("对应 oxipng 优化等级。无损，只影响速度和体积。"),
+                                    parameter_help("info-level", "仅影响 PNG 优化。等级越高，通常越慢、文件可能更小，不会降低画质。日常使用可选 2～3。"),
                                 ),
                         )
                         .child(
@@ -1569,7 +1579,7 @@ impl GhostApp {
                         .child(
                             div()
                                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child("保存到 Save Into"),
+                                .child(parameter_label("info-save", "保存到 Save Into", "原目录以输入图片所在目录为起点；自定义目录使用所选位置。未添加子文件夹或后缀、且格式不变时，原目录模式会覆盖原文件。")),
                         )
                         .child(
                             div()
@@ -1695,6 +1705,11 @@ impl GhostApp {
         set: impl Fn(&mut OptimizeOptions, bool) + 'static,
     ) -> impl IntoElement {
         let example = example.to_string();
+        let (help_id, help) = if id == "subfolder" {
+            ("info-subfolder", "在保存目录下新建子文件夹，集中存放输出图片。右侧可修改文件夹名，旁边的路径示例会随之更新。")
+        } else {
+            ("info-suffix", "在文件名末尾、扩展名前添加文字，例如 photo_min.png。用于区分原图和压缩结果；取消勾选时不添加。")
+        };
         h_flex()
             .items_center()
             .gap(px(8.))
@@ -1707,6 +1722,7 @@ impl GhostApp {
                         this.update_options(cx, |opts| set(opts, on));
                     })),
             )
+            .child(parameter_help(help_id, help))
             .child(
                 div()
                     .flex_1()
@@ -1743,11 +1759,7 @@ impl GhostApp {
                 h_flex().gap(px(6.)).child(
                     div().font_weight(gpui_kit::FontWeight::MEDIUM).child("输出格式 Output Format"),
                 ).child(
-                    Button::new("info-format")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Info)
-                        .tooltip("PNG 走 oxipng 无损优化。WebP 为有损，AVIF 为有损，JPEG 为有损。"),
+                    parameter_help("info-format", "原格式保持文件类型；PNG 使用无损优化。转换为 WebP、AVIF 或 JPEG 使用有损编码，可能损失细节；JPEG 不支持透明背景。"),
                 ),
             ).child(
                 div().relative().child(
@@ -1780,7 +1792,7 @@ impl GhostApp {
                         .child(
                             div()
                                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child("尺寸调整 Resize (px)"),
+                                .child(parameter_label("info-resize", "尺寸调整 Resize (px)", "宽高都填 0 时不缩放；只填一边时按比例缩放。两边都填写会使用指定尺寸，可能拉伸图片。单位为像素。")),
                         )
                         .child(
                             div()
@@ -1832,11 +1844,15 @@ impl GhostApp {
                 .child(self.labeled_row(
                     palette,
                     "清除元数据 Strip",
+                    "info-strip",
+                    "PNG：不清除会保留元数据；安全会移除文字、时间等不影响显示的信息；全部还可能移除色彩信息，影响显示颜色。其他格式重新编码时也会丢弃元数据。",
                     self.strip_switch(cx, palette, options),
                 ))
                 .child(self.labeled_row(
                     palette,
                     "隔行扫描 Interlace",
+                    "info-interlace",
+                    "仅影响 PNG。Adam7 让图片在下载时逐步变清晰，但通常会增大文件。以减小体积为目标时建议关闭。",
                     self.interlace_switch(cx, palette, options),
                 ))
                 .child(
@@ -1957,6 +1973,12 @@ impl GhostApp {
         } else {
             ("结果更大时保留原图", None)
         };
+        let (help_id, help) = match id {
+            "zopfli" => ("info-zopfli", "仅影响 PNG。尝试更耗时的无损压缩，可能再缩小一点体积，但会明显变慢。日常使用建议关闭，追求最小体积时再开启。"),
+            "alpha" => ("info-alpha", "仅影响 PNG。允许修改完全透明像素中不可见的颜色，以减小文件体积；正常显示不变，需要保留隐藏颜色供后续编辑时请关闭。"),
+            "mtime" => ("info-mtime", "让输出文件的修改时间与原图一致，方便按原来的时间排序。此选项不控制图片内部的拍摄时间等元数据。"),
+            _ => ("info-keep", "结果不比原图小时保留原图。同格式另存时复制原图；转换格式时不生成更大的新文件，尺寸调整也可能因此不生效。建议开启。"),
+        };
         h_flex()
             .justify_between()
             .items_center()
@@ -1964,7 +1986,7 @@ impl GhostApp {
                 h_flex()
                     .gap(px(6.))
                     .items_center()
-                    .child(div().text_sm().child(title))
+                    .child(div().text_sm().child(parameter_label(help_id, title, help)))
                     .when_some(hint, |el, hint| {
                         el.child(
                             div()
@@ -2002,7 +2024,7 @@ impl GhostApp {
         h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().child("并行线程 Threads"))
+            .child(div().text_sm().child(parameter_label("info-threads", "并行线程 Threads", "控制同时处理图片的工作线程数。自动按 CPU 可用线程数设置；调低可减少资源占用，多图批量处理时调高通常更快，但会占用更多内存。")))
             .child(
                 div()
                     .relative()
@@ -2045,59 +2067,77 @@ impl GhostApp {
     ) -> impl IntoElement {
         div()
             .absolute()
-            .top(px(34.))
+            .when(matches!(self.menu, Some(PopMenu::Threads)), |el| {
+                el.bottom(px(30.))
+            })
+            .when(!matches!(self.menu, Some(PopMenu::Threads)), |el| {
+                el.top(px(34.))
+            })
             .right(px(0.))
-            .min_w(px(140.))
-            .p(px(4.))
-            .bg(rgb(palette.card))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .rounded(px(10.))
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .children(items.into_iter().map(|(label, on, pick)| {
-                div()
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .text_sm()
-                    .cursor_pointer()
-                    .bg(rgb(if on {
-                        palette.accent_soft
-                    } else {
-                        palette.card
-                    }))
-                    .hover(|style| style.bg(rgb(palette.accent_soft)))
-                    .child(label)
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            match pick {
-                                MenuPick::Format(format) => {
-                                    this.update_options(cx, |opts| opts.output_format = format);
-                                }
-                                MenuPick::Threads(threads) => {
-                                    this.update_options(cx, |opts| opts.threads = threads);
-                                }
-                            }
-                        }),
-                    )
-            }))
+            .child(
+                deferred(
+                    div()
+                        .occlude()
+                        .min_w(px(140.))
+                        .p(px(4.))
+                        .bg(rgb(palette.card))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .rounded(px(10.))
+                        .shadow_md()
+                        .flex()
+                        .flex_col()
+                        .children(items.into_iter().map(|(label, on, pick)| {
+                            div()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(6.))
+                                .text_sm()
+                                .cursor_pointer()
+                                .bg(rgb(if on {
+                                    palette.accent_soft
+                                } else {
+                                    palette.card
+                                }))
+                                .hover(|style| style.bg(rgb(palette.accent_soft)))
+                                .child(label)
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.menu = None;
+                                        match pick {
+                                            MenuPick::Format(format) => {
+                                                this.update_options(cx, |opts| {
+                                                    opts.output_format = format
+                                                });
+                                            }
+                                            MenuPick::Threads(threads) => {
+                                                this.update_options(cx, |opts| {
+                                                    opts.threads = threads
+                                                });
+                                            }
+                                        }
+                                    }),
+                                )
+                        })),
+                )
+                .with_priority(10),
+            )
     }
 
     fn labeled_row(
         &self,
         palette: &Palette,
         label: &'static str,
+        help_id: &'static str,
+        help: &'static str,
         control: impl IntoElement,
     ) -> impl IntoElement {
         let _ = palette;
         h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().child(label))
+            .child(div().text_sm().child(parameter_label(help_id, label, help)))
             .child(control)
     }
 
@@ -2171,6 +2211,18 @@ enum MenuPick {
     Threads(ThreadSetting),
 }
 
+fn parameter_help(id: &'static str, help: &'static str) -> impl IntoElement {
+    Button::new(id).ghost().xsmall().label("?").tooltip(help)
+}
+
+fn parameter_label(id: &'static str, label: &'static str, help: &'static str) -> impl IntoElement {
+    h_flex()
+        .gap(px(4.))
+        .items_center()
+        .child(label)
+        .child(parameter_help(id, help))
+}
+
 fn card(palette: &Palette) -> gpui_kit::Div {
     div()
         .p(px(14.))
@@ -2178,6 +2230,17 @@ fn card(palette: &Palette) -> gpui_kit::Div {
         .border_1()
         .border_color(rgb(palette.border))
         .rounded(px(14.))
+}
+
+fn size_change_label(original: u64, produced: u64) -> String {
+    let percent = format_saved_percent(original, produced);
+    if original == 0 || original == produced {
+        "体积未变".into()
+    } else if produced < original {
+        format!("节省 {}", percent.trim_start_matches('-'))
+    } else {
+        format!("体积增加 {}", percent.trim_start_matches('+'))
+    }
 }
 
 fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
@@ -2201,22 +2264,21 @@ fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
         .original_size
         .map(format_bytes)
         .unwrap_or_else(|| "…".into());
-    let (right, pct, bar) = match &file.status {
-        RowStatus::Running { shown } => (format!("{:.0}%", shown * 100.0), None, Some(*shown)),
+    let (right, detail) = match &file.status {
+        RowStatus::Running { .. } => ("正在压缩…".into(), None),
         RowStatus::Done { new_size, kept, .. } => {
-            let pct = file
-                .original_size
-                .map(|size| format_saved_percent(size, *new_size));
-            let label = if *kept {
-                "保留".into()
+            let detail = if *kept {
+                Some("无需压缩，已保留原文件".into())
             } else {
-                format_bytes(*new_size)
+                file.original_size
+                    .map(|size| size_change_label(size, *new_size))
             };
-            (label, pct, None)
+            (format!("{original} → {}", format_bytes(*new_size)), detail)
         }
-        RowStatus::Failed { message } => (message.clone(), None, None),
-        RowStatus::Cancelled => ("已停止".into(), None, None),
-        RowStatus::Pending | RowStatus::Probing => ("等待中".into(), None, None),
+        RowStatus::Failed { message } => ("压缩失败".into(), Some(message.clone())),
+        RowStatus::Cancelled => ("已停止".into(), None),
+        RowStatus::Pending => ("等待压缩".into(), None),
+        RowStatus::Probing => ("正在读取…".into(), None),
     };
     v_flex()
         .px(px(12.))
@@ -2235,50 +2297,46 @@ fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
                         .flex_1()
                         .min_w(px(0.))
                         .child(div().text_sm().truncate().child(file.name.clone()))
-                        .child(div().text_xs().text_color(rgb(palette.muted)).child(dims)),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(format!("{dims} · 原始 {original}")),
+                        ),
                 )
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(original),
+                    v_flex()
+                        .items_end()
+                        .gap(px(2.))
+                        .max_w(relative(0.5))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(right),
+                        )
+                        .when_some(detail, |el, detail| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(
+                                        if matches!(file.status, RowStatus::Failed { .. }) {
+                                            palette.danger
+                                        } else if matches!(
+                                            file.status,
+                                            RowStatus::Done { kept: false, .. }
+                                        ) {
+                                            palette.accent
+                                        } else {
+                                            palette.muted
+                                        },
+                                    ))
+                                    .child(detail),
+                            )
+                        }),
                 )
-                .child(div().text_color(rgb(palette.muted)).child("→"))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(right),
-                )
-                .when_some(pct, |el, pct| {
-                    el.child(
-                        div()
-                            .px(px(6.))
-                            .rounded_full()
-                            .text_xs()
-                            .bg(rgb(palette.accent_soft))
-                            .text_color(rgb(palette.accent))
-                            .child(pct),
-                    )
-                })
                 .child(status_mark(&file.status, palette)),
         )
-        .when_some(bar, |el, value| {
-            el.child(
-                div()
-                    .h(px(4.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(rgb(palette.track))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(value))
-                            .rounded_full()
-                            .bg(rgb(palette.accent)),
-                    ),
-            )
-        })
 }
 
 fn thumb(file: &FileRow, palette: &Palette) -> gpui_kit::AnyElement {
@@ -2508,6 +2566,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn theme_switch_persists_and_updates_palette(cx: &mut TestAppContext) {
+        with_app(cx, |app, window, cx| {
+            for pref in [
+                ThemePreference::Dark,
+                ThemePreference::Light,
+                ThemePreference::Dark,
+            ] {
+                let dark = pref == ThemePreference::Dark;
+                app.set_theme(pref.clone(), window, cx);
+                assert_eq!(cx.theme().mode.is_dark(), dark);
+                assert_eq!(load_config_from(&app.config_path).theme, pref);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn file_picker_can_cancel_without_blocking_the_app(cx: &mut TestAppContext) {
         let (_handle, app, _dir) = test_app(cx);
         app.update(cx, |app, cx| app.pick_files(cx));
@@ -2549,6 +2623,23 @@ mod tests {
                     .custom_directory,
                 dir.path().to_string_lossy()
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn new_preset_name_is_committed_to_disk(cx: &mut TestAppContext) {
+        let (handle, app, _dir) = test_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("add-preset", cx);
+            window.press("cmd-a", cx);
+            window.input("回归测试", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.config.active().name, "回归测试");
+            assert_eq!(load_config_from(&app.config_path).active().name, "回归测试");
         });
     }
 
@@ -2639,7 +2730,7 @@ mod tests {
                 file.original_size = Some(100);
                 app.files.push(file);
             }
-            assert_eq!(app.summary().1.as_deref(), Some("0%"));
+            assert_eq!(app.summary().1.as_deref(), Some("体积未变"));
             assert!(app.summary().0.contains("共节省 0 B"));
         });
     }
