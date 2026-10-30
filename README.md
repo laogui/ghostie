@@ -1,8 +1,8 @@
-# ghostpng
+# Ghostie
 
 跨平台桌面图片优化工具。窗口用 [gpui-kit](https://github.com/longbridge/gpui-kit)（Zed GPUI 上的组件库）绘制，PNG 的无损优化交给 [oxipng](https://github.com/oxipng/oxipng)。没有 Tauri、Electron 或任何 WebView。
 
-优化管线在独立 crate `ghostpng-core` 里，不依赖界面，以后做移动端可以直接复用。界面 crate 是 `ghostpng`。
+优化管线在独立 crate `ghostpng-core` 里，不依赖界面，以后做移动端可以直接复用。界面 crate 是 `ghostpng`。安装后的应用名是 Ghostie。
 
 ## 能做什么
 
@@ -52,9 +52,9 @@ cargo run -p ghostpng
 
 | 系统 | 路径 |
 | --- | --- |
-| macOS | `~/Library/Application Support/ghostpng/config.json` |
-| Linux | `~/.config/ghostpng/config.json` |
-| Windows | `%APPDATA%\ghostpng\config.json` |
+| macOS | `~/Library/Application Support/ghostie/config.json` |
+| Linux | `~/.config/ghostie/config.json` |
+| Windows | `%APPDATA%\ghostie\config.json` |
 
 删掉这个文件会恢复出厂的三个预设。
 
@@ -67,7 +67,7 @@ cargo install cargo-bundle
 cargo bundle -p ghostpng --release
 ```
 
-产物一般在 `target/release/bundle/osx/ghostpng.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
+产物一般在 `target/release/bundle/osx/Ghostie.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
 
 Windows 上 `cargo bundle` 打的是安装包所需的目录；Linux 是 `.deb` 一类的包，取决于 cargo-bundle 的版本。三个平台的窗口代码是同一套，GPU 后端分别是 Metal、Vulkan 和 DirectX/Vulkan（由 GPUI 选择）。
 

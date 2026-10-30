@@ -1,6 +1,25 @@
+# Cargo build output. Debug and release bundles live under here too.
 /target
 **/*.rs.bk
+
+# OS junk
 .DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# cargo-bundle products if they are copied out of target/
 *.app
+*.dmg
+*.deb
 dist/
+
+# Local agent notes, audit logs, and one-off run output
+/.planning/
 /agent-tools/
+*.log
+
+# Manual sample images and icon drafts. Tests do not read these.
+/test/
+/output/

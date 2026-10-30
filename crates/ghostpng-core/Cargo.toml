@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Image optimization pipeline for ghostpng, with no UI dependencies"
+description = "Image optimization pipeline for Ghostie, with no UI dependencies"
 publish = false
 
 [dependencies]

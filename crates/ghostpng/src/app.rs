@@ -229,7 +229,7 @@ impl GhostApp {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        window.set_window_title("PNG 压缩 · ghostpng");
+        window.set_window_title("Ghostie");
 
         let slider_sub = cx.subscribe_in(
             &slider,
@@ -1144,7 +1144,7 @@ impl GhostApp {
                     .pt(px(6.))
                     .text_xs()
                     .text_color(rgb(palette.muted))
-                    .child("ghostpng · PNG 由 oxipng 无损优化"),
+                    .child("Ghostie · PNG 由 oxipng 无损优化"),
             )
     }
 

@@ -1,4 +1,4 @@
-//! UI-free image optimization pipeline for ghostpng.
+//! UI-free image optimization pipeline for Ghostie.
 //!
 //! A future mobile app can depend on this crate alone. It owns presets,
 //! output paths, and the encode/optimize pipeline (oxipng for PNG, plus

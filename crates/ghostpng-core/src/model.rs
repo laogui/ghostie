@@ -374,7 +374,7 @@ impl AppConfig {
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("ghostpng")
+        .join("ghostie")
 }
 
 pub fn config_file_path() -> PathBuf {
