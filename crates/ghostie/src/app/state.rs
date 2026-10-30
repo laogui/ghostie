@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ghostie_core::{
     config_file_path, load_config_from, save_config_to, set_current_locale, LanguagePreference,
-    Locale, OptimizeOptions, Preset, SaveMode, ThemePreference, DEFAULT_PRESET_ID,
+    Locale, OptimizeOptions, OutputFormat, Preset, SaveMode, ThemePreference, DEFAULT_PRESET_ID,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
@@ -35,6 +35,7 @@ impl GhostApp {
         set_locale(locale.code());
         let strings = tr(locale);
         let opts = config.active().options.clone();
+        let overwrite_already_active = would_overwrite_originals(&opts);
 
         let slider = cx.new(|_| {
             SliderState::new()
@@ -139,7 +140,6 @@ impl GhostApp {
             renaming_id: None,
             mute: false,
             running: false,
-            autostart: false,
             cancel: None,
             events: None,
             probes: Vec::new(),
@@ -149,7 +149,10 @@ impl GhostApp {
                 .ok(),
             poll: None,
             menu: None,
-            theme_open: false,
+            settings_open: false,
+            advanced_expanded: false,
+            overwrite_confirmed: overwrite_already_active,
+            confirm_overwrite_open: false,
             applied_dark: None,
             banner: None,
             _subs: vec![
@@ -179,13 +182,80 @@ impl GhostApp {
             return;
         }
         let preset = self.config.active_mut();
+        let was_overwriting = would_overwrite_originals(&preset.options);
         let mut next = preset.options.clone();
         mutate(&mut next);
-        preset.options = next.normalized();
+        let next = next.normalized();
+        let now_overwriting = would_overwrite_originals(&next);
+        preset.options = next;
+        if !was_overwriting && now_overwriting && !self.overwrite_confirmed {
+            self.confirm_overwrite_open = true;
+        } else if !now_overwriting {
+            self.confirm_overwrite_open = false;
+        }
         if let Err(err) = save_config_to(&self.config, &self.config_path) {
             self.banner = Some(err.to_string());
         }
         cx.notify();
+    }
+
+    pub(super) fn confirm_overwrite(&mut self, cx: &mut Context<Self>) {
+        self.overwrite_confirmed = true;
+        self.confirm_overwrite_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn cancel_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_overwrite_open = false;
+        self.update_options(cx, |opts| {
+            opts.add_suffix = true;
+            if ghostie_core::safe_suffix(&opts.suffix).is_empty() {
+                opts.suffix = "-min".into();
+            }
+        });
+        self.sync_widgets(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the active preset is one of the 3 built-in modes and its options
+    /// have been tweaked away from that mode's reference defaults.
+    pub(super) fn active_mode_is_modified(&self) -> bool {
+        let active = self.config.active();
+        Preset::reference_options_for_id(&active.id)
+            .is_some_and(|reference| reference != active.options)
+    }
+
+    pub(super) fn reset_preset_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reference = Preset::reference_options_for_id(id).unwrap_or_default();
+        if let Some(preset) = self.config.presets.iter_mut().find(|p| p.id == id) {
+            preset.options = reference;
+        }
+        self.menu = None;
+        self.confirm_overwrite_open = false;
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.sync_widgets(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn reset_active_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.config.active().id.clone();
+        self.reset_preset_by_id(&id, window, cx);
+    }
+
+    pub(super) fn select_preset_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.config.presets.iter().position(|p| p.id == id) {
+            self.select_preset(index, window, cx);
+        }
     }
 
     pub(super) fn sync_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,12 +316,7 @@ impl GhostApp {
     }
 
     pub(super) fn begin_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .config
-            .presets
-            .iter()
-            .any(|preset| preset.id == id && preset.builtin)
-        {
+        if !self.config.presets.iter().any(|preset| preset.id == id) {
             return;
         }
         let locale = self.locale;
@@ -262,6 +327,7 @@ impl GhostApp {
             .find(|preset| preset.id == id)
             .map(|preset| preset.display_name(locale).to_string())
             .unwrap_or_default();
+        self.menu = None;
         self.renaming_id = Some(id);
         self.mute = true;
         set_input(&self.rename_input, &name, window, cx);
@@ -287,9 +353,7 @@ impl GhostApp {
             .iter_mut()
             .find(|preset| preset.id == id)
         {
-            if !preset.builtin {
-                preset.name = name;
-            }
+            preset.name = name;
         }
         let _ = save_config_to(&self.config, &self.config_path);
         cx.notify();
@@ -304,6 +368,7 @@ impl GhostApp {
         {
             return;
         }
+        self.menu = None;
         self.config.presets.retain(|preset| preset.id != id);
         if self.config.active_preset_id == id {
             self.config.active_preset_id = DEFAULT_PRESET_ID.into();
@@ -326,7 +391,8 @@ impl GhostApp {
                 ThemeMode::Dark
             } else {
                 ThemeMode::Light
-            },
+            }
+            ,
             Some(window),
             cx,
         );
@@ -356,7 +422,6 @@ impl GhostApp {
         self.config.theme = pref;
         self.applied_dark = None;
         let _ = save_config_to(&self.config, &self.config_path);
-        self.theme_open = false;
         self.apply_theme(window, cx);
         cx.notify();
     }
@@ -396,10 +461,18 @@ impl GhostApp {
     ) {
         self.config.language = pref;
         let _ = save_config_to(&self.config, &self.config_path);
-        self.theme_open = false;
         self.apply_language(window, cx);
         cx.notify();
     }
+}
+
+pub(super) fn would_overwrite_originals(options: &OptimizeOptions) -> bool {
+    let custom = options.save_mode == SaveMode::Custom;
+    let has_subfolder =
+        options.add_subfolder && ghostie_core::safe_subfolder(&options.subfolder_name).is_some();
+    let has_suffix = options.add_suffix && !ghostie_core::safe_suffix(&options.suffix).is_empty();
+    let changes_format = options.output_format != OutputFormat::Original;
+    !(custom || has_subfolder || has_suffix || changes_format)
 }
 
 pub(super) fn subscribe_text(

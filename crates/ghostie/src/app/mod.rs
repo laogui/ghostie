@@ -15,6 +15,7 @@ mod views;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
@@ -25,11 +26,53 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, px, size, App, Bounds, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
-    Subscription, Task, WindowBounds, WindowOptions,
+    actions, px, size, App, AssetSource, Bounds, Entity, FocusHandle, Focusable, KeyBinding,
+    Result as GpuiResult, SharedString, Subscription, Task, WindowBounds, WindowOptions,
 };
 
-actions!(ghostie, [PasteClipboard]);
+actions!(ghostie, [PasteClipboard, StartOrPrimary, CloseSheet]);
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        CircleQuestionMark,
+        Clock,
+        Cpu,
+        FileImage,
+        FolderOpen,
+        FolderOutput,
+        Gauge,
+        ImagePlus,
+        Languages,
+        Layers,
+        Pencil,
+        RotateCcw,
+        Scaling,
+        ShieldCheck,
+        Trash,
+        X,
+        Zap
+    ]
+);
+
+pub(super) struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
 
 const PASTE_HINT: &str = if cfg!(target_os = "macos") {
     "⌘V"
@@ -39,15 +82,18 @@ const PASTE_HINT: &str = if cfg!(target_os = "macos") {
 
 pub fn run() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys([
                 KeyBinding::new("cmd-v", PasteClipboard, Some("ghostie")),
                 KeyBinding::new("ctrl-v", PasteClipboard, Some("ghostie")),
+                KeyBinding::new("cmd-enter", StartOrPrimary, Some("ghostie")),
+                KeyBinding::new("ctrl-enter", StartOrPrimary, Some("ghostie")),
+                KeyBinding::new("escape", CloseSheet, Some("ghostie")),
             ]);
 
-            let bounds = Bounds::centered(None, size(px(980.), px(880.)), cx);
+            let bounds = Bounds::centered(None, size(px(580.), px(660.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -111,14 +157,16 @@ struct GhostApp {
     renaming_id: Option<String>,
     mute: bool,
     running: bool,
-    autostart: bool,
     cancel: Option<Arc<AtomicBool>>,
     events: Option<Receiver<JobEvent>>,
     probes: Vec<Receiver<(u64, Probe)>>,
     cache: Option<tempfile::TempDir>,
     poll: Option<Task<()>>,
     menu: Option<PopMenu>,
-    theme_open: bool,
+    settings_open: bool,
+    advanced_expanded: bool,
+    overwrite_confirmed: bool,
+    confirm_overwrite_open: bool,
     applied_dark: Option<bool>,
     banner: Option<String>,
     _subs: Vec<Subscription>,

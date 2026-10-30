@@ -1,59 +1,168 @@
-//! Parameter cards: compression level, save location, format, resize.
+//! Settings sheet and parameter cards: save location, format, resize, and overwrite confirmation.
 
 use ghostie_core::{example_names, OptimizeOptions, OutputFormat, SaveMode};
-use gpui_kit::component::button::Button;
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::slider::Slider;
-use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, relative, rgb, Entity, MouseButton, Window};
+use gpui_kit::{div, px, rgb, Entity, MouseButton, Window};
 
 use crate::i18n::tr;
 
 use crate::app::theme::Palette;
-use crate::app::views::{card, parameter_help, parameter_label, MenuPick};
+use crate::app::views::{card, icon_parameter_label, parameter_help, MenuPick};
 use crate::app::{GhostApp, PopMenu};
 
 impl GhostApp {
-    pub(super) fn settings(
+    /// Full-window slide-over Settings sheet.
+    pub(super) fn settings_sheet(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
-        let narrow = window.viewport_size().width < px(860.);
-        let left = self.left_column(window, cx, palette, options);
-        let right = self.right_column(window, cx, palette, options);
-        if narrow {
-            v_flex()
-                .gap(px(12.))
-                .child(left)
-                .child(right)
-                .into_any_element()
-        } else {
-            h_flex()
-                .gap(px(12.))
-                .items_start()
-                .child(div().flex_1().min_w(px(0.)).child(left))
-                .child(div().w(relative(0.5)).child(right))
-                .into_any_element()
-        }
+        let strings = tr(self.locale);
+        let (sub_example, suffix_example) = example_names(options);
+        div()
+            .id("settings-sheet")
+            .occlude()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(rgb(palette.bg))
+            .text_color(rgb(palette.text))
+            .flex()
+            .flex_col()
+            .child(
+                h_flex()
+                    .px(px(16.))
+                    .h(px(42.))
+                    .justify_between()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.card))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(Icon::new(IconName::Settings).small())
+                            .child(strings.settings_title),
+                    )
+                    .child(
+                        Button::new("close-settings")
+                            .small()
+                            .icon(AssetIcon::X)
+                            .label(strings.close_settings)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_open = false;
+                                this.menu = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(self.preset_bar(window, cx, palette))
+                    .child(self.level_card(cx, palette, options))
+                    .child(self.save_card(window, cx, palette, options, &sub_example, &suffix_example))
+                    .child(self.format_card(cx, palette, options))
+                    .child(self.resize_card(palette, options))
+                    .child(self.advanced_card(window, cx, palette, options))
+                    .child(self.preset_actions_row(window, cx, palette))
+                    .child(
+                        div()
+                            .py(px(2.))
+                            .text_xs()
+                            .text_center()
+                            .text_color(rgb(palette.muted))
+                            .child(strings.about_footer),
+                    ),
+            )
     }
 
-    pub(super) fn left_column(
+    pub(super) fn overwrite_confirm_modal(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
         palette: &Palette,
-        options: &OptimizeOptions,
     ) -> impl IntoElement {
-        let (sub_example, suffix_example) = example_names(options);
-        v_flex()
-            .gap(px(12.))
-            .child(self.level_card(cx, palette, options))
-            .child(self.save_card(window, cx, palette, options, &sub_example, &suffix_example))
+        let strings = tr(self.locale);
+        div()
+            .id("overwrite-confirm-backdrop")
+            .occlude()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(gpui_kit::rgba(0x00000080))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .child(
+                card(palette)
+                    .w(px(380.))
+                    .p(px(18.))
+                    .shadow_lg()
+                    .child(
+                        v_flex()
+                            .gap(px(12.))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette.warn))
+                                    .child(Icon::new(IconName::TriangleAlert).with_size(px(18.)))
+                                    .child(strings.overwrite_confirm_title),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.text))
+                                    .child(strings.overwrite_confirm_body),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap(px(8.))
+                                    .pt(px(4.))
+                                    .child(
+                                        Button::new("cancel-overwrite")
+                                            .small()
+                                            .label(strings.overwrite_confirm_cancel)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_overwrite(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("confirm-overwrite")
+                                            .small()
+                                            .danger()
+                                            .label(strings.overwrite_confirm_accept)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.confirm_overwrite(cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
     }
 
     pub(super) fn level_card(
@@ -65,7 +174,7 @@ impl GhostApp {
         let strings = tr(self.locale);
         card(palette).child(
             v_flex()
-                .gap(px(8.))
+                .gap(px(4.))
                 .child(
                     h_flex()
                         .justify_between()
@@ -75,18 +184,26 @@ impl GhostApp {
                                 .gap(px(6.))
                                 .items_center()
                                 .child(
-                                    div()
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .child(strings.compression_level_title),
+                                    div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                                        icon_parameter_label(
+                                            palette,
+                                            AssetIcon::Gauge,
+                                            "info-level",
+                                            strings.compression_level_title,
+                                            strings.compression_level_help,
+                                        ),
+                                    ),
                                 )
-                                .child(parameter_help(
-                                    "info-level",
-                                    strings.compression_level_help,
-                                )),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.muted))
+                                        .child(format!("· {}", strings.compression_level_subtitle)),
+                                ),
                         )
                         .child(
                             div()
-                                .text_lg()
+                                .text_base()
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.accent))
                                 .child(options.compression_level.to_string()),
@@ -122,26 +239,35 @@ impl GhostApp {
         let saves_new = custom || has_subfolder || has_suffix;
         card(palette).child(
             v_flex()
-                .gap(px(10.))
+                .gap(px(6.))
                 .child(
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                            parameter_label(
-                                "info-save",
-                                strings.save_into_title,
-                                strings.save_into_help,
-                            ),
-                        ))
                         .child(
-                            div()
+                            div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                                icon_parameter_label(
+                                    palette,
+                                    AssetIcon::FolderOutput,
+                                    "info-save",
+                                    strings.save_into_title,
+                                    strings.save_into_help,
+                                ),
+                            ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(4.))
+                                .items_center()
                                 .text_xs()
                                 .text_color(rgb(if saves_new {
                                     palette.muted
                                 } else {
                                     palette.warn
                                 }))
+                                .when(!saves_new, |el| {
+                                    el.child(Icon::new(IconName::TriangleAlert).xsmall())
+                                })
                                 .child(if saves_new {
                                     strings.saves_new_file
                                 } else {
@@ -159,6 +285,7 @@ impl GhostApp {
                             .child(
                                 Button::new("pick-dir")
                                     .small()
+                                    .icon(AssetIcon::FolderOpen)
                                     .label(strings.browse_dir)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -299,20 +426,6 @@ impl GhostApp {
             .child(div().w(px(120.)).child(Input::new(input)))
     }
 
-    pub(super) fn right_column(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-        palette: &Palette,
-        options: &OptimizeOptions,
-    ) -> impl IntoElement {
-        v_flex()
-            .gap(px(12.))
-            .child(self.format_card(cx, palette, options))
-            .child(self.resize_card(palette, options))
-            .child(self.advanced_card(cx, palette, options))
-    }
-
     pub(super) fn format_card(
         &self,
         cx: &mut Context<Self>,
@@ -327,14 +440,15 @@ impl GhostApp {
                 .justify_between()
                 .items_center()
                 .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(strings.output_format_title),
-                        )
-                        .child(parameter_help("info-format", strings.output_format_help)),
+                    div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                        icon_parameter_label(
+                            palette,
+                            AssetIcon::FileImage,
+                            "info-format",
+                            strings.output_format_title,
+                            strings.output_format_help,
+                        ),
+                    ),
                 )
                 .child(
                     div()
@@ -382,17 +496,22 @@ impl GhostApp {
         let strings = tr(self.locale);
         card(palette).child(
             v_flex()
-                .gap(px(8.))
+                .gap(px(4.))
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                            parameter_label(
-                                "info-resize",
-                                strings.resize_title,
-                                strings.resize_help,
+                        .items_center()
+                        .child(
+                            div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                                icon_parameter_label(
+                                    palette,
+                                    AssetIcon::Scaling,
+                                    "info-resize",
+                                    strings.resize_title,
+                                    strings.resize_help,
+                                ),
                             ),
-                        ))
+                        )
                         .child(
                             div()
                                 .text_xs()

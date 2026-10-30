@@ -1,79 +1,137 @@
-//! "More settings" card: metadata, interlace, zopfli, threads, …
+//! Collapsible "Advanced Options" group inside the Settings sheet.
 
 use ghostie_core::{InterlaceMode, OptimizeOptions, StripMode, ThreadSetting};
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton};
+use gpui_kit::{div, px, rgb, MouseButton, Window};
 
 use crate::i18n::tr;
 
 use crate::app::theme::Palette;
-use crate::app::views::{card, parameter_label, MenuPick};
+use crate::app::views::{card, icon_parameter_label, MenuPick};
 use crate::app::{GhostApp, PopMenu};
 
 impl GhostApp {
     pub(super) fn advanced_card(
         &self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
         let strings = tr(self.locale);
-        card(palette).child(
-            v_flex()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(strings.advanced_title),
-                )
-                .child(self.labeled_row(
-                    palette,
-                    strings.strip_title,
-                    "info-strip",
-                    strings.strip_help,
-                    self.strip_switch(cx, palette, options),
-                ))
-                .child(self.labeled_row(
-                    palette,
-                    strings.interlace_title,
-                    "info-interlace",
-                    strings.interlace_help,
-                    self.interlace_switch(cx, palette, options),
-                ))
-                .child(
-                    self.toggle_row("zopfli", true, options.zopfli, palette, cx, |opts, on| {
-                        opts.zopfli = on
-                    }),
-                )
-                .child(self.toggle_row(
-                    "alpha",
-                    false,
-                    options.optimize_alpha,
-                    palette,
-                    cx,
-                    |opts, on| opts.optimize_alpha = on,
-                ))
-                .child(self.toggle_row(
-                    "mtime",
-                    false,
-                    options.preserve_timestamps,
-                    palette,
-                    cx,
-                    |opts, on| opts.preserve_timestamps = on,
-                ))
-                .child(self.toggle_row(
-                    "keep",
-                    false,
-                    options.keep_original_if_bigger,
-                    palette,
-                    cx,
-                    |opts, on| opts.keep_original_if_bigger = on,
-                ))
-                .child(self.threads_row(cx, palette, options)),
-        )
+        let expanded = self.advanced_expanded;
+        let chevron = if expanded {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        };
+        v_flex()
+            .gap(px(12.))
+            .child(
+                card(palette).child(
+                    v_flex()
+                        .gap(px(12.))
+                        .child(
+                            h_flex()
+                                .id("toggle-advanced")
+                                .justify_between()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.advanced_expanded = !this.advanced_expanded;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .child(
+                                            Icon::new(IconName::Settings2)
+                                                .small()
+                                                .text_color(rgb(palette.muted)),
+                                        )
+                                        .child(strings.advanced_title),
+                                )
+                                .child(
+                                    Icon::new(chevron)
+                                        .small()
+                                        .text_color(rgb(palette.muted)),
+                                ),
+                        )
+                        .when(expanded, |el| {
+                            el.child(
+                                div()
+                                    .h(px(1.))
+                                    .w_full()
+                                    .bg(rgb(palette.row_line)),
+                            )
+                            .child(self.labeled_row(
+                                palette,
+                                AssetIcon::ShieldCheck,
+                                strings.strip_title,
+                                "info-strip",
+                                strings.strip_help,
+                                self.strip_switch(cx, palette, options),
+                            ))
+                            .child(self.labeled_row(
+                                palette,
+                                AssetIcon::Loader,
+                                strings.interlace_title,
+                                "info-interlace",
+                                strings.interlace_help,
+                                self.interlace_switch(cx, palette, options),
+                            ))
+                            .child(self.toggle_row(
+                                "zopfli",
+                                AssetIcon::Zap,
+                                true,
+                                options.zopfli,
+                                palette,
+                                cx,
+                                |opts, on| opts.zopfli = on,
+                            ))
+                            .child(self.toggle_row(
+                                "alpha",
+                                AssetIcon::Layers,
+                                false,
+                                options.optimize_alpha,
+                                palette,
+                                cx,
+                                |opts, on| opts.optimize_alpha = on,
+                            ))
+                            .child(self.toggle_row(
+                                "mtime",
+                                AssetIcon::Clock,
+                                false,
+                                options.preserve_timestamps,
+                                palette,
+                                cx,
+                                |opts, on| opts.preserve_timestamps = on,
+                            ))
+                            .child(self.toggle_row(
+                                "keep",
+                                AssetIcon::Undo2,
+                                false,
+                                options.keep_original_if_bigger,
+                                palette,
+                                cx,
+                                |opts, on| opts.keep_original_if_bigger = on,
+                            ))
+                            .child(self.threads_row(cx, palette, options))
+                        }),
+                ),
+            )
+            .when(expanded, |el| {
+                el.child(self.appearance_and_language_card(window, cx, palette))
+            })
     }
 
     pub(super) fn strip_switch(
@@ -142,9 +200,11 @@ impl GhostApp {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn toggle_row(
         &self,
         id: &'static str,
+        icon: AssetIcon,
         zopfli: bool,
         checked: bool,
         palette: &Palette,
@@ -174,7 +234,11 @@ impl GhostApp {
                 h_flex()
                     .gap(px(6.))
                     .items_center()
-                    .child(div().text_sm().child(parameter_label(help_id, title, help)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(icon_parameter_label(palette, icon, help_id, title, help)),
+                    )
                     .when_some(hint, |el, hint| {
                         el.child(
                             div()
@@ -214,7 +278,9 @@ impl GhostApp {
         h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().child(parameter_label(
+            .child(div().text_sm().child(icon_parameter_label(
+                palette,
+                AssetIcon::Cpu,
                 "info-threads",
                 strings.threads_title,
                 strings.threads_help,

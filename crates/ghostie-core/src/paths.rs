@@ -249,8 +249,16 @@ mod tests {
     }
 
     #[test]
-    fn original_directory_without_suffix_keeps_the_source_path() {
+    fn default_options_append_min_suffix_next_to_source() {
         let path = output_path(Path::new("/pics/a.png"), &opts(), ImageFormat::Png).unwrap();
+        assert_eq!(path, PathBuf::from("/pics/a-min.png"));
+    }
+
+    #[test]
+    fn original_directory_without_suffix_keeps_the_source_path() {
+        let mut options = opts();
+        options.add_suffix = false;
+        let path = output_path(Path::new("/pics/a.png"), &options, ImageFormat::Png).unwrap();
         assert_eq!(path, PathBuf::from("/pics/a.png"));
     }
 

@@ -1,6 +1,9 @@
 //! User-friendly localized UI strings and formatting helpers for the desktop window.
 
-use ghostie_core::{format_bytes, format_saved_percent, Locale};
+use ghostie_core::{
+    format_bytes, format_saved_percent, safe_subfolder, safe_suffix, Locale, OptimizeOptions,
+    OutputFormat, SaveMode,
+};
 
 pub struct UiStrings {
     pub window_title: &'static str,
@@ -21,6 +24,8 @@ pub struct UiStrings {
     pub empty_summary: &'static str,
     pub size_unchanged: &'static str,
     pub settings_tooltip: &'static str,
+    pub settings_title: &'static str,
+    pub close_settings: &'static str,
     pub appearance_section: &'static str,
     pub theme_system: &'static str,
     pub theme_light: &'static str,
@@ -32,6 +37,7 @@ pub struct UiStrings {
     pub add_files: &'static str,
     pub paste: &'static str,
     pub clear: &'static str,
+    pub remove_file_tooltip: &'static str,
     pub drop_more_hint: &'static str,
     pub reading_dims: &'static str,
     pub status_running: &'static str,
@@ -40,13 +46,22 @@ pub struct UiStrings {
     pub status_cancelled: &'static str,
     pub status_pending: &'static str,
     pub status_probing: &'static str,
-    pub builtin_badge: &'static str,
-    pub rename_short: &'static str,
-    pub rename_tooltip: &'static str,
-    pub delete_preset_tooltip: &'static str,
+    pub mode_label: &'static str,
+    pub mode_balanced_desc: &'static str,
+    pub mode_smallest_desc: &'static str,
+    pub mode_web_desc: &'static str,
+    pub mode_custom_desc: &'static str,
+    pub mode_customized_badge: &'static str,
+    pub mode_reset_tooltip: &'static str,
+    pub save_summary_prefix: &'static str,
+    pub change_save_settings: &'static str,
+    pub edit_preset_tooltip: &'static str,
+    pub reset_preset_action: &'static str,
+    pub delete_preset_action: &'static str,
     pub new_preset_tooltip: &'static str,
     pub autosave_hint: &'static str,
     pub compression_level_title: &'static str,
+    pub compression_level_subtitle: &'static str,
     pub compression_level_help: &'static str,
     pub level_fast: &'static str,
     pub level_smallest: &'static str,
@@ -54,6 +69,10 @@ pub struct UiStrings {
     pub save_into_help: &'static str,
     pub saves_new_file: &'static str,
     pub overwrites_original: &'static str,
+    pub overwrite_confirm_title: &'static str,
+    pub overwrite_confirm_body: &'static str,
+    pub overwrite_confirm_accept: &'static str,
+    pub overwrite_confirm_cancel: &'static str,
     pub save_original_mode: &'static str,
     pub save_custom_mode: &'static str,
     pub browse_dir: &'static str,
@@ -93,7 +112,7 @@ const ZH_CN: UiStrings = UiStrings {
     window_title: "幽灵压图",
     subfolder_placeholder: "文件夹名称",
     directory_placeholder: "选择保存文件夹",
-    preset_name_placeholder: "输入预设名称",
+    preset_name_placeholder: "输入模式名称",
     no_supported_images: "未找到支持的图片（支持 PNG、JPG、WebP、GIF、BMP、TIFF）",
     already_in_list: "这些图片已经在列表里了",
     clipboard_empty: "剪贴板里没有找到图片或文件",
@@ -105,42 +124,58 @@ const ZH_CN: UiStrings = UiStrings {
     stop: "停止",
     recompress: "重新压缩",
     start_compress: "开始压缩",
-    empty_summary: "拖入图片即可开始 · 本地处理，不上传网络",
+    empty_summary: "先把图片拖进来 · 本地处理，不上传网络",
     size_unchanged: "体积未变",
-    settings_tooltip: "外观与语言",
+    settings_tooltip: "压缩与保存设置",
+    settings_title: "压缩与保存设置",
+    close_settings: "关闭",
     appearance_section: "外观主题",
     theme_system: "跟随系统",
-    theme_light: "浅色模式",
-    theme_dark: "深色模式",
+    theme_light: "浅色",
+    theme_dark: "深色",
     language_section: "界面语言",
     lang_system: "跟随系统",
     about_footer: "幽灵压图 (Ghostie) · 本地无损图片压缩工具",
     drop_title: "把图片或文件夹拖到这里",
-    add_files: "添加图片",
+    add_files: "继续添加",
     paste: "粘贴",
-    clear: "清空列表",
-    drop_more_hint: "还可以继续拖入更多图片",
+    clear: "清空",
+    remove_file_tooltip: "从列表中移除",
+    drop_more_hint: "+ 继续拖入或点击添加更多图片",
     reading_dims: "读取中…",
     status_running: "正在压缩…",
-    status_kept_original: "已是最佳大小，保留原图",
+    status_kept_original: "已是最优，保留原图",
     status_failed: "处理失败",
     status_cancelled: "已取消",
-    status_pending: "等待处理",
+    status_pending: "待压缩",
     status_probing: "正在读取…",
-    builtin_badge: "默认",
-    rename_short: "改名",
-    rename_tooltip: "修改预设名称",
-    delete_preset_tooltip: "删除此预设",
-    new_preset_tooltip: "将当前设置保存为新预设",
+    mode_label: "模式",
+    mode_balanced_desc: "速度与体积兼顾 · 不损画质，日常推荐",
+    mode_smallest_desc: "尽最大努力压缩 PNG · 体积更小，速度较慢",
+    mode_web_desc: "转为 WebP、缩至 1920px 宽并清理照片信息 · 适合发网页",
+    mode_custom_desc: "自定义压缩模式",
+    mode_customized_badge: "已调整",
+    mode_reset_tooltip: "恢复此模式的默认参数",
+    save_summary_prefix: "保存到",
+    change_save_settings: "更改",
+    edit_preset_tooltip: "编辑模式名称",
+    reset_preset_action: "恢复默认参数",
+    delete_preset_action: "删除此模式",
+    new_preset_tooltip: "将当前设置保存为新模式",
     autosave_hint: "设置会自动保存",
-    compression_level_title: "压缩强度",
-    compression_level_help: "数字越大，软件花越多时间寻找更小的体积。PNG 全程不伤画质；转为 JPG、WebP 或 AVIF 时等级越高体积越小。日常推荐 2～3。",
-    level_fast: "1  速度最快",
-    level_smallest: "体积最小  6",
+    compression_level_title: "压缩力度",
+    compression_level_subtitle: "不影响 PNG 画质",
+    compression_level_help: "往右调花更多时间寻找更小的体积。PNG 全程无损画质；转为 JPG、WebP 或 AVIF 时力度越大体积越小。日常推荐 2～3。",
+    level_fast: "1  更快",
+    level_smallest: "更小  6",
     save_into_title: "保存位置",
     save_into_help: "选择压缩后的图片存在哪里。如果保存在「原图所在文件夹」且不加子文件夹或后缀，新图片会直接替换原图。",
     saves_new_file: "另存为新文件，不改原图",
-    overwrites_original: "注意：将直接替换原图",
+    overwrites_original: "将直接替换原图",
+    overwrite_confirm_title: "确认直接替换原图？",
+    overwrite_confirm_body: "关闭后缀和子文件夹后，压缩结果会直接覆盖原图片，无法恢复原文件。",
+    overwrite_confirm_accept: "确认替换原图",
+    overwrite_confirm_cancel: "保留 -min 后缀",
     save_original_mode: "原图所在文件夹",
     save_custom_mode: "指定文件夹",
     browse_dir: "浏览…",
@@ -158,21 +193,21 @@ const ZH_CN: UiStrings = UiStrings {
     resize_hint_both_zero: "当前保持原图尺寸 · 只填一边可自动等比例缩放",
     resize_hint_one_side: "已开启等比例缩放，另一边将自动计算",
     resize_hint_exact: "将按输入的宽高强制缩放（比例不一致时可能变形）",
-    advanced_title: "更多设置",
-    strip_title: "清理附加信息",
-    strip_help: "清理图片里隐藏的拍摄设备、时间、软件备注等信息以减小体积。「常规」只删不影响画面的信息（推荐）；「彻底」还会移除色彩配置，极少数图片颜色可能微变。",
-    interlace_title: "网页渐进加载",
+    advanced_title: "高级选项",
+    strip_title: "删除照片信息（拍摄地点、相机等）",
+    strip_help: "清理图片里隐藏的拍摄设备、时间、地点等信息以减小体积。「删大部分」只删不影响画面的信息（推荐）；「全部删除」还会移除色彩配置。",
+    interlace_title: "网页中先模糊后清晰地显示",
     interlace_help: "开启后，PNG 图片在网页上加载时会从模糊逐渐变清晰，但文件体积通常会变大一点。日常使用建议关闭。",
-    zopfli_title: "深度极限压缩",
+    zopfli_title: "再压一点（很慢）",
     zopfli_slow_badge: "较慢",
     zopfli_help: "使用深度算法（Zopfli）反复尝试，再多压榨出一点点 PNG 空间。依然 100% 无损画质，但速度会慢很多。",
-    alpha_title: "优化透明区域",
+    alpha_title: "进一步压缩透明背景",
     alpha_help: "清理透明背景里肉眼看不见的多余颜色数据，让透明 PNG 更小，显示效果完全不变。",
     mtime_title: "保留原修改日期",
     mtime_help: "让压缩后的图片保持和原图一样的「修改日期」，在文件夹里按时间排序时不会乱序。",
-    keep_bigger_title: "无法再减小时保留原图",
+    keep_bigger_title: "压不小就保持原样",
     keep_bigger_help: "如果原图已经压无可压、重新处理反而变大，则自动保留原图，绝不越压越大（建议保持开启）。",
-    threads_title: "同时处理数量",
+    threads_title: "同时处理几张（自动即可）",
     threads_help: "同时处理多少张图片。「自动」会发挥电脑全部性能以最快速度完成；如果压缩时电脑其他软件变卡，可以改小数字。",
 };
 
@@ -180,7 +215,7 @@ const EN: UiStrings = UiStrings {
     window_title: "Ghostie",
     subfolder_placeholder: "Folder name",
     directory_placeholder: "Choose output folder",
-    preset_name_placeholder: "Preset name",
+    preset_name_placeholder: "Mode name",
     no_supported_images: "No supported images found (supports PNG, JPG, WebP, GIF, BMP, TIFF)",
     already_in_list: "These images are already in the list",
     clipboard_empty: "No image or file found in clipboard",
@@ -192,9 +227,11 @@ const EN: UiStrings = UiStrings {
     stop: "Stop",
     recompress: "Compress Again",
     start_compress: "Compress",
-    empty_summary: "Drop images to start · Processed locally on your device",
+    empty_summary: "Drop images to begin · Processed locally on your device",
     size_unchanged: "Unchanged",
-    settings_tooltip: "Appearance & Language",
+    settings_tooltip: "Compression & Save Settings",
+    settings_title: "Compression & Save Settings",
+    close_settings: "Close",
     appearance_section: "Appearance",
     theme_system: "System",
     theme_light: "Light",
@@ -203,31 +240,45 @@ const EN: UiStrings = UiStrings {
     lang_system: "System",
     about_footer: "Ghostie · Local Lossless Image Optimizer",
     drop_title: "Drop images or folders here",
-    add_files: "Add Images",
+    add_files: "Add More",
     paste: "Paste",
     clear: "Clear",
-    drop_more_hint: "Drop more images anytime to add them",
+    remove_file_tooltip: "Remove from list",
+    drop_more_hint: "+ Drop more images or click to add",
     reading_dims: "Reading…",
     status_running: "Compressing…",
     status_kept_original: "Already optimal · Kept original",
     status_failed: "Failed",
     status_cancelled: "Cancelled",
-    status_pending: "Waiting",
+    status_pending: "Ready",
     status_probing: "Reading…",
-    builtin_badge: "Default",
-    rename_short: "Rename",
-    rename_tooltip: "Rename this preset",
-    delete_preset_tooltip: "Delete this preset",
-    new_preset_tooltip: "Save current settings as a new preset",
+    mode_label: "Mode",
+    mode_balanced_desc: "Fast & lossless · Great for everyday images",
+    mode_smallest_desc: "Maximum PNG savings · Smaller files, slower",
+    mode_web_desc: "WebP, max 1920px wide & strips metadata · Ready for websites",
+    mode_custom_desc: "Custom compression mode",
+    mode_customized_badge: "Modified",
+    mode_reset_tooltip: "Reset this mode to its default settings",
+    save_summary_prefix: "Save to",
+    change_save_settings: "Change",
+    edit_preset_tooltip: "Edit mode name",
+    reset_preset_action: "Reset to Defaults",
+    delete_preset_action: "Delete Mode",
+    new_preset_tooltip: "Save current settings as a new mode",
     autosave_hint: "Settings saved automatically",
     compression_level_title: "Compression Effort",
-    compression_level_help: "Higher levels spend more time finding a smaller file size. PNG compression is always 100% lossless; for JPG, WebP, and AVIF, higher levels compress more aggressively. Level 2–3 is best for daily use.",
-    level_fast: "1  Fastest",
-    level_smallest: "Smallest  6",
+    compression_level_subtitle: "Does not reduce PNG quality",
+    compression_level_help: "Slide right to spend more time finding a smaller file size. PNG is always 100% lossless; for JPG, WebP, and AVIF, higher effort makes smaller files.",
+    level_fast: "1  Faster",
+    level_smallest: "Smaller  6",
     save_into_title: "Save Location",
     save_into_help: "Choose where optimized images are saved. Saving to \"Same as Source\" without a subfolder or filename suffix will replace your original files.",
     saves_new_file: "Saves as new file · Keeps original",
     overwrites_original: "Replaces original files",
+    overwrite_confirm_title: "Replace original files?",
+    overwrite_confirm_body: "Without a filename suffix or subfolder, compressed images will overwrite your original files and cannot be undone.",
+    overwrite_confirm_accept: "Replace Originals",
+    overwrite_confirm_cancel: "Keep -min Suffix",
     save_original_mode: "Same as Source",
     save_custom_mode: "Custom Folder",
     browse_dir: "Browse…",
@@ -245,22 +296,22 @@ const EN: UiStrings = UiStrings {
     resize_hint_both_zero: "Keeping original size · Fill width or height to scale proportionally",
     resize_hint_one_side: "Scaling proportionally to keep aspect ratio",
     resize_hint_exact: "Resizing to exact width × height (may stretch image)",
-    advanced_title: "More Options",
-    strip_title: "Clean Up Extra Info",
-    strip_help: "Removes hidden info like camera details and software comments to save space. \"Safe\" only removes info that won't affect how the image looks; \"All\" also removes color profiles.",
-    interlace_title: "Progressive Loading",
-    interlace_help: "Allows PNG images to fade in from blurry to sharp while loading on websites, but usually makes the file slightly larger. Recommended: Off.",
-    zopfli_title: "Deep Compression",
+    advanced_title: "Advanced Options",
+    strip_title: "Remove photo info (location, camera, etc.)",
+    strip_help: "Removes hidden info like camera details, GPS location, and comments to save space. \"Most\" keeps color profiles intact; \"All\" strips everything.",
+    interlace_title: "Fade in from blurry to sharp on web",
+    interlace_help: "Allows PNG images to fade in progressively while loading on websites, but usually makes the file slightly larger. Recommended: Off.",
+    zopfli_title: "Squeeze a bit more (very slow)",
     zopfli_slow_badge: "Slow",
     zopfli_help: "Spends extra time (using Zopfli) squeezing out the last few percent of PNG size. Still 100% lossless, but much slower.",
-    alpha_title: "Optimize Transparency",
+    alpha_title: "Further compress transparent background",
     alpha_help: "Cleans up invisible color data inside fully transparent areas to make transparent PNGs smaller without changing how they look.",
-    mtime_title: "Keep File Date",
+    mtime_title: "Keep original modification date",
     mtime_help: "Keeps the original file's \"Date Modified\" so your images stay in the same order when sorted by date.",
-    keep_bigger_title: "Keep Original if Larger",
+    keep_bigger_title: "Keep original if it can't get smaller",
     keep_bigger_help: "If an image is already well-optimized and re-compressing would make it larger, automatically keep the original file instead.",
-    threads_title: "Parallel Tasks",
-    threads_help: "How many images to process at once. \"Auto\" uses your full CPU speed; pick a smaller number if your computer feels slow while compressing.",
+    threads_title: "How many to process at once (Auto is fine)",
+    threads_help: "How many images to process in parallel. \"Auto\" uses your full CPU speed; pick a smaller number if your computer feels slow while compressing.",
 };
 
 pub fn tr(locale: Locale) -> &'static UiStrings {
@@ -272,8 +323,8 @@ pub fn tr(locale: Locale) -> &'static UiStrings {
 
 pub fn new_preset_name(locale: Locale, count: usize) -> String {
     match locale {
-        Locale::ZhCn => format!("自定义预设 {count}"),
-        Locale::En => format!("Preset {count}"),
+        Locale::ZhCn => format!("自定义模式 {count}"),
+        Locale::En => format!("Mode {count}"),
     }
 }
 
@@ -300,11 +351,136 @@ pub fn dir_picker_failed(locale: Locale, err: &impl std::fmt::Debug) -> String {
 
 pub fn drop_subtitle(locale: Locale, paste_hint: &str) -> String {
     match locale {
-        Locale::ZhCn => {
-            format!("点击此处选择文件 · 或按 {paste_hint} 直接粘贴 · 拖入后自动开始压缩")
-        }
+        Locale::ZhCn => format!("点击选择文件 · 或按 {paste_hint} 粘贴"),
+        Locale::En => format!("Click to choose files · Press {paste_hint} to paste"),
+    }
+}
+
+pub fn start_compress_with_count(locale: Locale, count: usize) -> String {
+    if count == 0 {
+        return tr(locale).start_compress.into();
+    }
+    match locale {
+        Locale::ZhCn => format!("开始压缩 {count} 张"),
         Locale::En => {
-            format!("Click to choose files · Press {paste_hint} to paste · Compresses automatically on drop")
+            if count == 1 {
+                "Compress 1 Image".into()
+            } else {
+                format!("Compress {count} Images")
+            }
+        }
+    }
+}
+
+pub fn stop_with_progress(locale: Locale, done: usize, total: usize) -> String {
+    if total == 0 {
+        return tr(locale).stop.into();
+    }
+    match locale {
+        Locale::ZhCn => format!("停止 ({done}/{total})"),
+        Locale::En => format!("Stop ({done}/{total})"),
+    }
+}
+
+pub fn pending_summary_text(locale: Locale, count: usize, total_bytes: u64) -> String {
+    let size = if total_bytes > 0 {
+        format!(" · {}", format_bytes(total_bytes))
+    } else {
+        String::new()
+    };
+    match locale {
+        Locale::ZhCn => format!("共 {count} 张待压缩{size}"),
+        Locale::En => {
+            if count == 1 {
+                format!("1 image ready{size}")
+            } else {
+                format!("{count} images ready{size}")
+            }
+        }
+    }
+}
+
+pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, bool) {
+    let subfolder = options
+        .add_subfolder
+        .then(|| safe_subfolder(&options.subfolder_name))
+        .flatten();
+    let suffix = if options.add_suffix {
+        safe_suffix(&options.suffix)
+    } else {
+        String::new()
+    };
+    let has_suffix = !suffix.is_empty();
+    let format_note = match options.output_format {
+        OutputFormat::Original => String::new(),
+        other => match locale {
+            Locale::ZhCn => format!(" · 转为 {}", other.label_in(locale)),
+            Locale::En => format!(" · as {}", other.label_in(locale)),
+        },
+    };
+
+    match options.save_mode {
+        SaveMode::Original => {
+            let overwrites = subfolder.is_none()
+                && !has_suffix
+                && options.output_format == OutputFormat::Original;
+            let text = match (subfolder, has_suffix, locale) {
+                (None, false, Locale::ZhCn) => {
+                    if overwrites {
+                        "直接替换原图".into()
+                    } else {
+                        format!("原图旁边{format_note}")
+                    }
+                }
+                (None, false, Locale::En) => {
+                    if overwrites {
+                        "Replaces original files".into()
+                    } else {
+                        format!("Next to original{format_note}")
+                    }
+                }
+                (None, true, Locale::ZhCn) => format!("原图旁边，文件名加 {suffix}{format_note}"),
+                (None, true, Locale::En) => {
+                    format!("Next to original, adds {suffix}{format_note}")
+                }
+                (Some(sub), false, Locale::ZhCn) => {
+                    format!("原图旁 /{sub}/ 文件夹{format_note}")
+                }
+                (Some(sub), false, Locale::En) => {
+                    format!("In /{sub}/ next to original{format_note}")
+                }
+                (Some(sub), true, Locale::ZhCn) => {
+                    format!("原图旁 /{sub}/，文件名加 {suffix}{format_note}")
+                }
+                (Some(sub), true, Locale::En) => {
+                    format!("In /{sub}/, adds {suffix}{format_note}")
+                }
+            };
+            (text, overwrites)
+        }
+        SaveMode::Custom => {
+            let dir = options.custom_directory.trim();
+            let dir_short = std::path::Path::new(dir)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if dir.is_empty() { "…" } else { dir });
+            let sub_part = subfolder
+                .map(|s| format!("/{s}"))
+                .unwrap_or_default();
+            let suffix_part = if has_suffix {
+                match locale {
+                    Locale::ZhCn => format!("，加 {suffix}"),
+                    Locale::En => format!(", adds {suffix}"),
+                }
+            } else {
+                String::new()
+            };
+            let text = match locale {
+                Locale::ZhCn => format!("文件夹「{dir_short}{sub_part}」{suffix_part}{format_note}"),
+                Locale::En => format!("Folder \"{dir_short}{sub_part}\"{suffix_part}{format_note}"),
+            };
+            (text, false)
         }
     }
 }
@@ -379,7 +555,7 @@ pub fn row_meta_line(locale: Locale, dims: &str, original: &str) -> String {
 
 pub fn reveal_label(locale: Locale) -> &'static str {
     if cfg!(target_os = "macos") {
-        locale.pick("在访达中查看", "Show in Finder")
+        locale.pick("在访达中显示", "Show in Finder")
     } else if cfg!(target_os = "windows") {
         locale.pick("打开所在文件夹", "Show in Explorer")
     } else {

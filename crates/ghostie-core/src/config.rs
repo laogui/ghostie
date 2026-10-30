@@ -32,7 +32,7 @@ impl AppConfig {
             active_preset_id: DEFAULT_PRESET_ID.into(),
             theme: ThemePreference::System,
             language: LanguagePreference::System,
-            presets: vec![Preset::builtin_default(), Preset::web(), Preset::extreme()],
+            presets: vec![Preset::builtin_default(), Preset::extreme(), Preset::web()],
         }
     }
 
@@ -67,7 +67,7 @@ impl AppConfig {
             if preset.id == DEFAULT_PRESET_ID {
                 preset.builtin = true;
                 if preset.name.trim().is_empty() {
-                    preset.name = "默认".into();
+                    preset.name = "均衡".into();
                 }
             }
             preset.options = preset.options.clone().normalized();
@@ -125,15 +125,17 @@ mod tests {
         let json = serde_json::to_string_pretty(&config).unwrap();
         let back: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(config, back);
-        assert!(back.presets.iter().any(|p| p.name == "默认" && p.builtin));
-        assert!(back.presets.iter().any(|p| p.name == "网页" && !p.builtin));
+        assert!(back.presets.iter().any(|p| p.name == "均衡" && p.builtin));
         assert!(back
             .presets
             .iter()
-            .any(|p| p.name == "极限压缩" && !p.builtin));
+            .any(|p| p.name == "最小体积" && !p.builtin));
+        assert!(back.presets.iter().any(|p| p.name == "网页用" && !p.builtin));
         assert_eq!(back.active().options.compression_level, 2);
-        assert_eq!(back.presets[1].options.output_format, OutputFormat::Webp);
-        assert!(back.presets[2].options.zopfli);
+        assert!(back.active().options.add_suffix);
+        assert_eq!(back.active().options.suffix, "-min");
+        assert!(back.presets[1].options.zopfli);
+        assert_eq!(back.presets[2].options.output_format, OutputFormat::Webp);
     }
 
     #[test]

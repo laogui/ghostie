@@ -874,6 +874,7 @@ mod tests {
             strip: StripMode::All,
             keep_original_if_bigger: true,
             zopfli: false,
+            add_suffix: false,
             ..OptimizeOptions::default()
         };
         let outcome = optimize_file(&input, &options, &|_| {}).unwrap();

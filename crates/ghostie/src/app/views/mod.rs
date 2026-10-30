@@ -5,21 +5,23 @@ mod file_list;
 mod footer;
 mod header;
 mod presets;
+mod quick_bar;
 mod settings;
 
 use ghostie_core::{OutputFormat, ThreadSetting};
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{deferred, div, px, rgb, ExternalPaths, MouseButton, Window};
+use gpui_kit::{deferred, div, px, relative, rgb, ExternalPaths, MouseButton, Window};
 
 use crate::app::theme::Palette;
-use crate::app::{GhostApp, PasteClipboard, PopMenu};
+use crate::app::{CloseSheet, GhostApp, PasteClipboard, PopMenu, StartOrPrimary};
 
 impl Render for GhostApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_system_theme(window, cx);
-        self.kick_autostart(cx);
         let palette = Palette::new(cx.theme().mode.is_dark());
         let options = self.options();
         let banner = self.banner.clone();
@@ -29,12 +31,16 @@ impl Render for GhostApp {
         } else {
             self.file_list(window, cx, &palette).into_any_element()
         };
-        let presets = self.preset_bar(window, cx, &palette);
-        let settings = self.settings(window, cx, &palette, &options);
+        let show_controls = !self.running && (!self.all_finished() || self.files.is_empty());
+        let mode_bar = show_controls.then(|| self.mode_selector(window, cx, &palette));
+        let quick_bar = show_controls.then(|| self.quick_save_bar(window, cx, &palette, &options));
         let footer = self.footer(window, cx, &palette);
-        let theme = self
-            .theme_open
-            .then(|| self.theme_popover(window, cx, &palette));
+        let settings_sheet = self
+            .settings_open
+            .then(|| self.settings_sheet(window, cx, &palette, &options));
+        let overwrite_modal = self
+            .confirm_overwrite_open
+            .then(|| self.overwrite_confirm_modal(window, cx, &palette));
 
         div()
             .id("ghostie-root")
@@ -43,9 +49,23 @@ impl Render for GhostApp {
             .on_action(cx.listener(|this, _: &PasteClipboard, window, cx| {
                 this.paste_clipboard(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &StartOrPrimary, _, cx| {
+                this.on_primary(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseSheet, _, cx| {
+                if this.confirm_overwrite_open {
+                    this.confirm_overwrite_open = false;
+                } else if this.menu.is_some() {
+                    this.menu = None;
+                } else if this.settings_open {
+                    this.settings_open = false;
+                }
+                cx.notify();
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_dropped(paths, cx);
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -63,7 +83,7 @@ impl Render for GhostApp {
             })
             .child(
                 div()
-                    .id("settings-scroll")
+                    .id("main-scroll")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
@@ -71,14 +91,17 @@ impl Render for GhostApp {
                     .py(px(8.))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(px(10.))
                     .child(files)
-                    .child(presets)
-                    .child(settings),
+                    .when_some(mode_bar, |el, bar| el.child(bar))
+                    .when_some(quick_bar, |el, bar| el.child(bar)),
             )
             .child(footer)
-            .when_some(theme, |el, theme| {
-                el.child(deferred(theme).with_priority(20))
+            .when_some(settings_sheet, |el, sheet| {
+                el.child(deferred(sheet).with_priority(20))
+            })
+            .when_some(overwrite_modal, |el, modal| {
+                el.child(deferred(modal).with_priority(30))
             })
     }
 }
@@ -147,23 +170,28 @@ impl GhostApp {
                                 )
                         })),
                 )
-                .with_priority(10),
+                .with_priority(35),
             )
     }
 
     pub(super) fn labeled_row(
         &self,
         palette: &Palette,
+        icon: AssetIcon,
         label: &'static str,
         help_id: &'static str,
         help: &'static str,
         control: impl IntoElement,
     ) -> impl IntoElement {
-        let _ = palette;
         h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().child(parameter_label(help_id, label, help)))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_sm()
+                    .child(icon_parameter_label(palette, icon, help_id, label, help)),
+            )
             .child(control)
     }
 }
@@ -174,26 +202,47 @@ pub(super) enum MenuPick {
 }
 
 pub(super) fn parameter_help(id: &'static str, help: &'static str) -> impl IntoElement {
-    Button::new(id).ghost().xsmall().label("?").tooltip(help)
+    let mut btn = Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(AssetIcon::CircleQuestionMark);
+    btn.interactivity().tooltip(move |window, cx| {
+        Tooltip::element(move |_, _| {
+            div()
+                .w(px(236.))
+                .whitespace_normal()
+                .line_height(relative(1.45))
+                .child(help)
+        })
+        .w(px(256.))
+        .py(px(6.))
+        .px(px(10.))
+        .build(window, cx)
+    });
+    btn
 }
 
-pub(super) fn parameter_label(
+pub(super) fn icon_parameter_label(
+    palette: &Palette,
+    icon: AssetIcon,
     id: &'static str,
     label: &'static str,
     help: &'static str,
 ) -> impl IntoElement {
     h_flex()
-        .gap(px(4.))
+        .gap(px(6.))
         .items_center()
+        .child(Icon::new(icon).small().text_color(rgb(palette.muted)))
         .child(label)
         .child(parameter_help(id, help))
 }
 
 pub(super) fn card(palette: &Palette) -> gpui_kit::Div {
     div()
-        .p(px(14.))
+        .px(px(12.))
+        .py(px(10.))
         .bg(rgb(palette.card))
         .border_1()
         .border_color(rgb(palette.border))
-        .rounded(px(14.))
+        .rounded(px(12.))
 }

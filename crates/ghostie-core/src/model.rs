@@ -90,9 +90,9 @@ impl StripMode {
 
     pub fn label_in(self, locale: Locale) -> &'static str {
         match self {
-            Self::None => locale.pick("保留", "Keep"),
-            Self::Safe => locale.pick("常规", "Safe"),
-            Self::All => locale.pick("彻底", "All"),
+            Self::None => locale.pick("不删", "Keep"),
+            Self::Safe => locale.pick("删大部分", "Most"),
+            Self::All => locale.pick("全部删除", "All"),
         }
     }
 
@@ -192,7 +192,7 @@ impl Default for OptimizeOptions {
             custom_directory: default_custom_directory(),
             add_subfolder: false,
             subfolder_name: String::new(),
-            add_suffix: false,
+            add_suffix: true,
             suffix: default_suffix(),
             output_format: OutputFormat::Original,
             resize_width: 0,
@@ -296,7 +296,7 @@ impl Preset {
     pub fn builtin_default() -> Self {
         Self {
             id: DEFAULT_PRESET_ID.into(),
-            name: "默认".into(),
+            name: "均衡".into(),
             builtin: true,
             options: OptimizeOptions::default(),
         }
@@ -305,7 +305,7 @@ impl Preset {
     pub fn web() -> Self {
         Self {
             id: "web".into(),
-            name: "网页".into(),
+            name: "网页用".into(),
             builtin: false,
             options: OptimizeOptions::web(),
         }
@@ -314,20 +314,39 @@ impl Preset {
     pub fn extreme() -> Self {
         Self {
             id: "extreme".into(),
-            name: "极限压缩".into(),
+            name: "最小体积".into(),
             builtin: false,
             options: OptimizeOptions::extreme(),
         }
     }
 
+    /// Reference options for one of the three built-in modes.
+    pub fn reference_options_for_id(id: &str) -> Option<OptimizeOptions> {
+        match id {
+            DEFAULT_PRESET_ID => Some(OptimizeOptions::default()),
+            "web" => Some(OptimizeOptions::web()),
+            "extreme" => Some(OptimizeOptions::extreme()),
+            _ => None,
+        }
+    }
+
     /// Display name localized for shipped presets unless renamed by the user.
     pub fn display_name(&self, locale: Locale) -> &str {
-        if self.id == DEFAULT_PRESET_ID && matches!(self.name.as_str(), "默认" | "Default") {
-            locale.pick("默认", "Default")
-        } else if self.id == "web" && matches!(self.name.as_str(), "网页" | "Web") {
-            locale.pick("网页", "Web")
-        } else if self.id == "extreme" && matches!(self.name.as_str(), "极限压缩" | "Extreme") {
-            locale.pick("极限压缩", "Extreme")
+        if self.id == DEFAULT_PRESET_ID
+            && matches!(self.name.as_str(), "默认" | "Default" | "均衡" | "Balanced")
+        {
+            locale.pick("均衡", "Balanced")
+        } else if self.id == "web"
+            && matches!(self.name.as_str(), "网页" | "Web" | "网页用" | "For Web")
+        {
+            locale.pick("网页用", "For Web")
+        } else if self.id == "extreme"
+            && matches!(
+                self.name.as_str(),
+                "极限压缩" | "Extreme" | "最小体积" | "Smallest"
+            )
+        {
+            locale.pick("最小体积", "Smallest")
         } else {
             &self.name
         }
@@ -342,7 +361,7 @@ mod tests {
     fn localized_labels_and_preset_names_respect_locale_and_custom_renames() {
         assert_eq!(OutputFormat::Original.label_in(Locale::ZhCn), "保持原格式");
         assert_eq!(OutputFormat::Original.label_in(Locale::En), "Keep Original");
-        assert_eq!(StripMode::None.label_in(Locale::ZhCn), "保留");
+        assert_eq!(StripMode::None.label_in(Locale::ZhCn), "不删");
         assert_eq!(StripMode::None.label_in(Locale::En), "Keep");
         assert_eq!(InterlaceMode::Off.label_in(Locale::ZhCn), "关闭");
         assert_eq!(InterlaceMode::Off.label_in(Locale::En), "Off");
@@ -354,12 +373,14 @@ mod tests {
             .starts_with("Auto ("));
 
         let default_preset = Preset::builtin_default();
-        assert_eq!(default_preset.display_name(Locale::ZhCn), "默认");
-        assert_eq!(default_preset.display_name(Locale::En), "Default");
+        assert_eq!(default_preset.display_name(Locale::ZhCn), "均衡");
+        assert_eq!(default_preset.display_name(Locale::En), "Balanced");
+        assert!(default_preset.options.add_suffix);
+        assert_eq!(default_preset.options.suffix, "-min");
 
         let mut web = Preset::web();
-        assert_eq!(web.display_name(Locale::ZhCn), "网页");
-        assert_eq!(web.display_name(Locale::En), "Web");
+        assert_eq!(web.display_name(Locale::ZhCn), "网页用");
+        assert_eq!(web.display_name(Locale::En), "For Web");
         web.name = "My Web Preset".into();
         assert_eq!(web.display_name(Locale::ZhCn), "My Web Preset");
         assert_eq!(web.display_name(Locale::En), "My Web Preset");

@@ -15,7 +15,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{ExternalPaths, PathPromptOptions, SharedString, Window};
 
 use crate::i18n::{
-    clipboard_read_failed, dir_picker_failed, file_picker_failed, size_change_label, summary_text,
+    clipboard_read_failed, dir_picker_failed, file_picker_failed, pending_summary_text,
+    reveal_label, size_change_label, start_compress_with_count, stop_with_progress, summary_text,
     tr,
 };
 
@@ -27,7 +28,7 @@ impl GhostApp {
     pub(super) fn add_paths(
         &mut self,
         paths: Vec<PathBuf>,
-        autostart: bool,
+        _autostart: bool,
         cx: &mut Context<Self>,
     ) {
         let found = collect_image_files(&paths);
@@ -73,17 +74,13 @@ impl GhostApp {
             }
         });
         self.probes.push(rx);
-        if autostart {
-            self.autostart = true;
-            self.start_batch(cx);
-        }
         self.ensure_poll(cx);
         cx.notify();
     }
 
     pub(super) fn add_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let list = paths.paths().to_vec();
-        self.add_paths(list, true, cx);
+        self.add_paths(list, false, cx);
     }
 
     pub(super) fn paste_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -134,7 +131,7 @@ impl GhostApp {
             cx.notify();
             return;
         }
-        self.add_paths(paths, true, cx);
+        self.add_paths(paths, false, cx);
     }
 
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -148,7 +145,7 @@ impl GhostApp {
         cx.spawn(async move |this, cx| {
             let result = selection.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => this.add_paths(paths, true, cx),
+                Ok(Ok(Some(paths))) => this.add_paths(paths, false, cx),
                 Ok(Ok(None)) => {}
                 error => {
                     this.banner = Some(file_picker_failed(this.locale, &error));
@@ -196,7 +193,6 @@ impl GhostApp {
         }
         let opts = self.options();
         if opts.save_mode == SaveMode::Custom && opts.custom_directory.trim().is_empty() {
-            self.autostart = false;
             self.banner = Some(tr(self.locale).select_output_dir_first.into());
             cx.notify();
             return;
@@ -237,16 +233,25 @@ impl GhostApp {
         for file in &mut self.files {
             file.status = RowStatus::Pending;
         }
-        self.autostart = true;
         self.running = false;
         self.start_batch(cx);
     }
 
     pub(super) fn request_stop(&mut self) {
-        self.autostart = false;
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub(super) fn remove_file(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        self.files.retain(|file| file.id != id);
+        if self.files.is_empty() {
+            self.banner = None;
+        }
+        cx.notify();
     }
 
     pub(super) fn clear_files(&mut self, cx: &mut Context<Self>) {
@@ -268,21 +273,38 @@ impl GhostApp {
             cx.notify();
             return;
         }
-        if self.primary_is_rerun() {
-            self.rerun_all(cx);
-        } else {
-            for file in &mut self.files {
-                if matches!(file.status, RowStatus::Cancelled | RowStatus::Failed { .. }) {
-                    file.status = RowStatus::Pending;
-                }
-            }
-            self.autostart = true;
-            self.start_batch(cx);
+        if self.all_finished() {
+            self.reveal();
+            return;
         }
+        for file in &mut self.files {
+            if matches!(file.status, RowStatus::Cancelled | RowStatus::Failed { .. }) {
+                file.status = RowStatus::Pending;
+            }
+        }
+        self.start_batch(cx);
     }
 
-    pub(super) fn primary_is_rerun(&self) -> bool {
+    /// Count of files waiting to be compressed (including cancelled/failed when ready to retry).
+    pub(super) fn actionable_count(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.status,
+                    RowStatus::Pending
+                        | RowStatus::Probing
+                        | RowStatus::Cancelled
+                        | RowStatus::Failed { .. }
+                )
+            })
+            .count()
+    }
+
+    /// True when the list is non-empty and every item has finished (Done or Failed) with no new pending items.
+    pub(super) fn all_finished(&self) -> bool {
         !self.files.is_empty()
+            && !self.running
             && self.files.iter().all(|file| {
                 matches!(
                     file.status,
@@ -291,15 +313,27 @@ impl GhostApp {
             })
     }
 
-    pub(super) fn primary_label(&self) -> &'static str {
-        let strings = tr(self.locale);
+    pub(super) fn primary_button_text(&self) -> String {
         if self.running {
-            strings.stop
-        } else if self.primary_is_rerun() {
-            strings.recompress
+            let done = self.processed_count();
+            stop_with_progress(self.locale, done, self.files.len())
+        } else if self.all_finished() {
+            reveal_label(self.locale).into()
         } else {
-            strings.start_compress
+            start_compress_with_count(self.locale, self.actionable_count())
         }
+    }
+
+    pub(super) fn processed_count(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.status,
+                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
+                )
+            })
+            .count()
     }
 
     pub(super) fn reveal(&self) {
@@ -388,19 +422,6 @@ impl GhostApp {
         changed
     }
 
-    pub(super) fn kick_autostart(&mut self, cx: &mut Context<Self>) {
-        if self.running || !self.autostart || self.events.is_some() {
-            return;
-        }
-        let waiting = self
-            .files
-            .iter()
-            .any(|file| matches!(file.status, RowStatus::Pending | RowStatus::Probing));
-        if waiting {
-            self.start_batch(cx);
-        }
-    }
-
     pub(super) fn apply_probe(&mut self, id: u64, probe: Probe) {
         let Some(file) = self.files.iter_mut().find(|file| file.id == id) else {
             return;
@@ -413,6 +434,9 @@ impl GhostApp {
         }
         if let Some(format) = probe.format {
             file.format_label = format.label().into();
+        }
+        if matches!(file.status, RowStatus::Probing) {
+            file.status = RowStatus::Pending;
         }
         if let Some(png) = probe.thumbnail_png {
             let Some(cache) = &self.cache else { return };
@@ -476,16 +500,15 @@ impl GhostApp {
             return (tr(self.locale).empty_summary.into(), None);
         }
         let total = self.files.len();
-        let done = self
-            .files
-            .iter()
-            .filter(|file| {
-                matches!(
-                    file.status,
-                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
-                )
-            })
-            .count();
+        let done = self.processed_count();
+        if done == 0 && !self.running {
+            let total_bytes: u64 = self
+                .files
+                .iter()
+                .filter_map(|file| file.original_size)
+                .sum();
+            return (pending_summary_text(self.locale, total, total_bytes), None);
+        }
         let mut original = 0u64;
         let mut produced = 0u64;
         for file in &self.files {
@@ -511,16 +534,6 @@ impl GhostApp {
         if self.files.is_empty() {
             return 0.0;
         }
-        let processed = self
-            .files
-            .iter()
-            .filter(|file| {
-                matches!(
-                    file.status,
-                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
-                )
-            })
-            .count();
-        processed as f32 / self.files.len() as f32
+        self.processed_count() as f32 / self.files.len() as f32
     }
 }

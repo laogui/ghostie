@@ -1,10 +1,11 @@
 //! Drop zone and the list of queued images.
 
 use ghostie_core::{format_bytes, Locale};
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, Disableable as _, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, img, px, relative, rgb, MouseButton, ObjectFit, Window};
+use gpui_kit::{div, img, px, relative, rgb, MouseButton, ObjectFit, SharedString, Window};
 
 use crate::i18n::{drop_subtitle, file_list_header, row_meta_line, size_change_label, tr};
 
@@ -20,7 +21,9 @@ impl GhostApp {
     ) -> impl IntoElement {
         let strings = tr(self.locale);
         v_flex()
-            .h(px(210.))
+            .id("drop-zone")
+            .flex_1()
+            .min_h(px(210.))
             .rounded(px(16.))
             .border_1()
             .border_dashed()
@@ -36,7 +39,7 @@ impl GhostApp {
             )
             .child(
                 div()
-                    .size(px(44.))
+                    .size(px(48.))
                     .rounded_full()
                     .bg(rgb(palette.card))
                     .border_1()
@@ -45,7 +48,7 @@ impl GhostApp {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(palette.accent))
-                    .child(IconName::ArrowUp),
+                    .child(Icon::new(AssetIcon::ImagePlus).with_size(px(22.))),
             )
             .child(
                 div()
@@ -87,17 +90,11 @@ impl GhostApp {
         let locale = self.locale;
         let strings = tr(locale);
         let progress = self.overall();
-        let processed = self
-            .files
-            .iter()
-            .filter(|file| {
-                matches!(
-                    file.status,
-                    RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled
-                )
-            })
-            .count();
+        let processed = self.processed_count();
+        let running = self.running;
         v_flex()
+            .flex_1()
+            .min_h(px(180.))
             .rounded(px(14.))
             .border_1()
             .border_color(rgb(palette.border))
@@ -109,13 +106,15 @@ impl GhostApp {
                     .h(px(36.))
                     .justify_between()
                     .items_center()
+                    .border_b_1()
+                    .border_color(rgb(palette.row_line))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .child(file_list_header(
                                 locale,
-                                self.running,
+                                running,
                                 processed,
                                 self.files.len(),
                             )),
@@ -139,18 +138,10 @@ impl GhostApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.paste_clipboard(window, cx);
                                     })),
-                            )
-                            .child(
-                                Button::new("clear-top")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(strings.clear)
-                                    .disabled(self.running)
-                                    .on_click(cx.listener(|this, _, _, cx| this.clear_files(cx))),
                             ),
                     ),
             )
-            .when(self.running, |el| {
+            .when(running, |el| {
                 el.child(
                     div()
                         .h(px(3.))
@@ -162,120 +153,149 @@ impl GhostApp {
             .child(
                 div()
                     .id("file-rows")
-                    .max_h(px(320.))
+                    .flex_1()
+                    .min_h(px(0.))
                     .overflow_y_scroll()
                     .children(
                         self.files
                             .iter()
-                            .map(|file| file_row(file, palette, locale)),
+                            .map(|file| self.file_row(file, running, palette, locale, cx)),
                     ),
             )
             .child(
                 div()
+                    .id("drop-more-slot")
                     .py(px(8.))
                     .text_xs()
                     .text_center()
                     .text_color(rgb(palette.muted))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(rgb(palette.accent)))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.pick_files(cx)),
+                    )
                     .child(strings.drop_more_hint),
             )
     }
-}
 
-pub(super) fn file_row(file: &FileRow, palette: &Palette, locale: Locale) -> impl IntoElement {
-    let strings = tr(locale);
-    let running = matches!(file.status, RowStatus::Running { .. });
-    let bg = if running {
-        palette.accent_soft
-    } else {
-        palette.card
-    };
-    let dims = match (file.width, file.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => format!("{w}×{h}"),
-        _ => {
-            if file.format_label.is_empty() {
-                strings.reading_dims.into()
-            } else {
-                file.format_label.to_string()
+    pub(super) fn file_row(
+        &self,
+        file: &FileRow,
+        batch_running: bool,
+        palette: &Palette,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let strings = tr(locale);
+        let id = file.id;
+        let running = matches!(file.status, RowStatus::Running { .. });
+        let bg = if running {
+            palette.accent_soft
+        } else {
+            palette.card
+        };
+        let dims = match (file.width, file.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => format!("{w}×{h}"),
+            _ => {
+                if file.format_label.is_empty() {
+                    strings.reading_dims.into()
+                } else {
+                    file.format_label.to_string()
+                }
             }
-        }
-    };
-    let original = file
-        .original_size
-        .map(format_bytes)
-        .unwrap_or_else(|| "…".into());
-    let (right, detail) = match &file.status {
-        RowStatus::Running { .. } => (strings.status_running.into(), None),
-        RowStatus::Done { new_size, kept, .. } => {
-            let detail = if *kept {
-                Some(strings.status_kept_original.into())
-            } else {
-                file.original_size
-                    .map(|size| size_change_label(locale, size, *new_size))
-            };
-            (format!("{original} → {}", format_bytes(*new_size)), detail)
-        }
-        RowStatus::Failed { message } => (strings.status_failed.into(), Some(message.clone())),
-        RowStatus::Cancelled => (strings.status_cancelled.into(), None),
-        RowStatus::Pending => (strings.status_pending.into(), None),
-        RowStatus::Probing => (strings.status_probing.into(), None),
-    };
-    v_flex()
-        .px(px(12.))
-        .py(px(8.))
-        .bg(rgb(bg))
-        .border_b_1()
-        .border_color(rgb(palette.row_line))
-        .gap(px(6.))
-        .child(
-            h_flex()
-                .gap(px(10.))
-                .items_center()
-                .child(thumb(file, palette))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(div().text_sm().truncate().child(file.name.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.muted))
-                                .child(row_meta_line(locale, &dims, &original)),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .items_end()
-                        .gap(px(2.))
-                        .max_w(relative(0.5))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(right),
-                        )
-                        .when_some(detail, |el, detail| {
-                            el.child(
+        };
+        let original = file
+            .original_size
+            .map(format_bytes)
+            .unwrap_or_else(|| "…".into());
+        let (right, detail) = match &file.status {
+            RowStatus::Running { .. } => (strings.status_running.into(), None),
+            RowStatus::Done { new_size, kept, .. } => {
+                let detail = if *kept {
+                    Some(strings.status_kept_original.into())
+                } else {
+                    file.original_size
+                        .map(|size| size_change_label(locale, size, *new_size))
+                };
+                (format!("{original} → {}", format_bytes(*new_size)), detail)
+            }
+            RowStatus::Failed { message } => (strings.status_failed.into(), Some(message.clone())),
+            RowStatus::Cancelled => (strings.status_cancelled.into(), None),
+            RowStatus::Pending => (strings.status_pending.into(), None),
+            RowStatus::Probing => (strings.status_probing.into(), None),
+        };
+        v_flex()
+            .px(px(12.))
+            .py(px(8.))
+            .bg(rgb(bg))
+            .border_b_1()
+            .border_color(rgb(palette.row_line))
+            .gap(px(6.))
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .child(thumb(file, palette))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().text_sm().truncate().child(file.name.clone()))
+                            .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(
-                                        if matches!(file.status, RowStatus::Failed { .. }) {
-                                            palette.danger
-                                        } else if matches!(
-                                            file.status,
-                                            RowStatus::Done { kept: false, .. }
-                                        ) {
-                                            palette.accent
-                                        } else {
-                                            palette.muted
-                                        },
-                                    ))
-                                    .child(detail),
+                                    .text_color(rgb(palette.muted))
+                                    .child(row_meta_line(locale, &dims, &original)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .items_end()
+                            .gap(px(2.))
+                            .max_w(relative(0.5))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .child(right),
                             )
-                        }),
-                )
-                .child(status_mark(&file.status, palette)),
-        )
+                            .when_some(detail, |el, detail| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(
+                                            if matches!(file.status, RowStatus::Failed { .. }) {
+                                                palette.danger
+                                            } else if matches!(
+                                                file.status,
+                                                RowStatus::Done { kept: false, .. }
+                                            ) {
+                                                palette.accent
+                                            } else {
+                                                palette.muted
+                                            },
+                                        ))
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .child(status_mark(&file.status, palette))
+                    .when(!batch_running, |el| {
+                        el.child(
+                            Button::new(SharedString::from(format!("remove-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(AssetIcon::X)
+                                .tooltip(strings.remove_file_tooltip)
+                                .disabled(batch_running)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_file(id, cx);
+                                })),
+                        )
+                    }),
+            )
+    }
 }
 
 pub(super) fn thumb(file: &FileRow, palette: &Palette) -> gpui_kit::AnyElement {
@@ -314,12 +334,18 @@ pub(super) fn thumb(file: &FileRow, palette: &Palette) -> gpui_kit::AnyElement {
 }
 
 pub(super) fn status_mark(status: &RowStatus, palette: &Palette) -> impl IntoElement {
-    let (text, color) = match status {
-        RowStatus::Done { .. } => ("✓", palette.accent),
-        RowStatus::Failed { .. } => ("!", palette.danger),
-        RowStatus::Cancelled => ("–", palette.muted),
-        RowStatus::Running { .. } => ("…", palette.accent),
-        RowStatus::Pending | RowStatus::Probing => ("–", palette.muted),
+    let (icon, color) = match status {
+        RowStatus::Done { kept: true, .. } => (IconName::Minus, palette.muted),
+        RowStatus::Done { kept: false, .. } => (IconName::CircleCheck, palette.accent),
+        RowStatus::Failed { .. } => (IconName::CircleAlert, palette.danger),
+        RowStatus::Cancelled => (IconName::Minus, palette.muted),
+        RowStatus::Running { .. } => (IconName::LoaderCircle, palette.accent),
+        RowStatus::Pending | RowStatus::Probing => (IconName::Minus, palette.muted),
     };
-    div().w(px(16.)).text_color(rgb(color)).child(text)
+    div()
+        .w(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).small().text_color(rgb(color)))
 }
