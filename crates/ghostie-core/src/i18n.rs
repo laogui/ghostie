@@ -95,7 +95,10 @@ pub fn detect_system_locale() -> Locale {
     }
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
-            if !val.trim().is_empty() && !val.eq_ignore_ascii_case("C") && !val.eq_ignore_ascii_case("POSIX") {
+            if !val.trim().is_empty()
+                && !val.eq_ignore_ascii_case("C")
+                && !val.eq_ignore_ascii_case("POSIX")
+            {
                 return Locale::from_tag(&val);
             }
         }

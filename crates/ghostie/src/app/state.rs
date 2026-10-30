@@ -1,0 +1,466 @@
+//! App construction, widget syncing, presets, theme and language.
+
+use std::path::PathBuf;
+
+use ghostie_core::{
+    config_file_path, load_config_from, save_config_to, set_current_locale, LanguagePreference,
+    Locale, OptimizeOptions, Preset, SaveMode, ThemePreference, DEFAULT_PRESET_ID,
+};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::{set_locale, Theme, ThemeMode};
+use gpui_kit::prelude::*;
+use gpui_kit::{Entity, Subscription, Window};
+
+use crate::i18n::{new_preset_name, tr};
+
+use crate::app::platform::unique_millis;
+use crate::app::theme::is_dark;
+use crate::app::GhostApp;
+
+impl GhostApp {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_config_path(window, cx, config_file_path())
+    }
+
+    pub(super) fn new_with_config_path(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+    ) -> Self {
+        let mut config = load_config_from(&config_path);
+        config.normalize();
+        let locale = resolve_language(config.language);
+        set_current_locale(locale);
+        set_locale(locale.code());
+        let strings = tr(locale);
+        let opts = config.active().options.clone();
+
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.0)
+                .max(6.0)
+                .step(1.0)
+                .default_value(opts.compression_level as f32)
+        });
+        let subfolder_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(strings.subfolder_placeholder)
+                .default_value(opts.subfolder_name.clone())
+        });
+        let suffix_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("-min")
+                .default_value(opts.suffix.clone())
+        });
+        let width_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(opts.resize_width.to_string())
+                .validate(|value, _| valid_dimension_input(value))
+        });
+        let height_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(opts.resize_height.to_string())
+                .validate(|value, _| valid_dimension_input(value))
+        });
+        let directory_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(strings.directory_placeholder)
+                .default_value(opts.custom_directory.clone())
+        });
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(strings.preset_name_placeholder));
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        window.set_window_title(strings.window_title);
+
+        let slider_sub = cx.subscribe_in(
+            &slider,
+            window,
+            |_this, state, event: &SliderEvent, window, cx| {
+                if !matches!(event, SliderEvent::Change(_)) {
+                    return;
+                }
+                let value = state.read(cx).value().start().round() as u8;
+                cx.defer_in(window, move |this, _, cx| {
+                    if this.mute {
+                        return;
+                    }
+                    this.update_options(cx, |opts| opts.compression_level = value);
+                });
+            },
+        );
+        let subfolder_sub = subscribe_text(&subfolder_input, window, cx, |opts, value| {
+            opts.subfolder_name = value;
+        });
+        let suffix_sub =
+            subscribe_text(&suffix_input, window, cx, |opts, value| opts.suffix = value);
+        let width_sub = subscribe_text(&width_input, window, cx, |opts, value| {
+            if value.is_empty() || value.chars().all(|c| c.is_ascii_digit()) {
+                opts.resize_width = value.parse().unwrap_or(0);
+            }
+        });
+        let height_sub = subscribe_text(&height_input, window, cx, |opts, value| {
+            if value.is_empty() || value.chars().all(|c| c.is_ascii_digit()) {
+                opts.resize_height = value.parse().unwrap_or(0);
+            }
+        });
+        let directory_sub = subscribe_text(&directory_input, window, cx, |opts, value| {
+            opts.custom_directory = value;
+            opts.save_mode = SaveMode::Custom;
+        });
+        let rename_sub = cx.subscribe_in(
+            &rename_input,
+            window,
+            |_this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    cx.defer_in(window, |this, _, cx| this.commit_rename(cx));
+                }
+            },
+        );
+
+        let mut app = Self {
+            focus,
+            config,
+            config_path,
+            locale,
+            files: Vec::new(),
+            next_id: 1,
+            slider,
+            subfolder_input,
+            suffix_input,
+            width_input,
+            height_input,
+            directory_input,
+            rename_input,
+            renaming_id: None,
+            mute: false,
+            running: false,
+            autostart: false,
+            cancel: None,
+            events: None,
+            probes: Vec::new(),
+            cache: tempfile::Builder::new()
+                .prefix("ghostie-session-")
+                .tempdir()
+                .ok(),
+            poll: None,
+            menu: None,
+            theme_open: false,
+            applied_dark: None,
+            banner: None,
+            _subs: vec![
+                slider_sub,
+                subfolder_sub,
+                suffix_sub,
+                width_sub,
+                height_sub,
+                directory_sub,
+                rename_sub,
+            ],
+        };
+        app.apply_theme(window, cx);
+        app
+    }
+
+    pub(super) fn options(&self) -> OptimizeOptions {
+        self.config.active().options.clone()
+    }
+
+    pub(super) fn update_options(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut OptimizeOptions),
+    ) {
+        if self.mute {
+            return;
+        }
+        let preset = self.config.active_mut();
+        let mut next = preset.options.clone();
+        mutate(&mut next);
+        preset.options = next.normalized();
+        if let Err(err) = save_config_to(&self.config, &self.config_path) {
+            self.banner = Some(err.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mute = true;
+        let opts = self.options();
+        self.slider.update(cx, |state, cx| {
+            state.set_value(opts.compression_level as f32, window, cx);
+        });
+        set_input(&self.subfolder_input, &opts.subfolder_name, window, cx);
+        set_input(&self.suffix_input, &opts.suffix, window, cx);
+        set_input(
+            &self.width_input,
+            &opts.resize_width.to_string(),
+            window,
+            cx,
+        );
+        set_input(
+            &self.height_input,
+            &opts.resize_height.to_string(),
+            window,
+            cx,
+        );
+        set_input(&self.directory_input, &opts.custom_directory, window, cx);
+        self.mute = false;
+    }
+
+    pub(super) fn select_preset(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preset) = self.config.presets.get(index) else {
+            return;
+        };
+        self.renaming_id = None;
+        self.menu = None;
+        self.config.active_preset_id = preset.id.clone();
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.sync_widgets(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.options();
+        let id = format!("p{}", unique_millis());
+        let preset = Preset {
+            id: id.clone(),
+            name: new_preset_name(self.locale, self.config.presets.len()),
+            builtin: false,
+            options,
+        };
+        self.config.presets.push(preset);
+        self.config.active_preset_id = id.clone();
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.sync_widgets(window, cx);
+        self.begin_rename(id, window, cx);
+    }
+
+    pub(super) fn begin_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .config
+            .presets
+            .iter()
+            .any(|preset| preset.id == id && preset.builtin)
+        {
+            return;
+        }
+        let locale = self.locale;
+        let name = self
+            .config
+            .presets
+            .iter()
+            .find(|preset| preset.id == id)
+            .map(|preset| preset.display_name(locale).to_string())
+            .unwrap_or_default();
+        self.renaming_id = Some(id);
+        self.mute = true;
+        set_input(&self.rename_input, &name, window, cx);
+        self.mute = false;
+        self.rename_input
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming_id.clone() else {
+            return;
+        };
+        let name = self.rename_input.read(cx).value().trim().to_string();
+        self.renaming_id = None;
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        if let Some(preset) = self
+            .config
+            .presets
+            .iter_mut()
+            .find(|preset| preset.id == id)
+        {
+            if !preset.builtin {
+                preset.name = name;
+            }
+        }
+        let _ = save_config_to(&self.config, &self.config_path);
+        cx.notify();
+    }
+
+    pub(super) fn delete_preset(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .config
+            .presets
+            .iter()
+            .any(|preset| preset.id == id && preset.builtin)
+        {
+            return;
+        }
+        self.config.presets.retain(|preset| preset.id != id);
+        if self.config.active_preset_id == id {
+            self.config.active_preset_id = DEFAULT_PRESET_ID.into();
+        }
+        self.config.normalize();
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.sync_widgets(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = match self.config.theme {
+            ThemePreference::Light => false,
+            ThemePreference::Dark => true,
+            ThemePreference::System => is_dark(window.appearance()),
+        };
+        self.applied_dark = Some(dark);
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
+        #[cfg(target_os = "linux")]
+        Theme::update(cx, |theme| {
+            theme.font_family = "Noto Sans CJK SC".into();
+        });
+    }
+
+    pub(super) fn sync_system_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.theme != ThemePreference::System {
+            return;
+        }
+        let dark = is_dark(window.appearance());
+        if self.applied_dark == Some(dark) {
+            return;
+        }
+        self.apply_theme(window, cx);
+    }
+
+    pub(super) fn set_theme(
+        &mut self,
+        pref: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.theme = pref;
+        self.applied_dark = None;
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.theme_open = false;
+        self.apply_theme(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = resolve_language(self.config.language);
+        self.locale = locale;
+        set_current_locale(locale);
+        set_locale(locale.code());
+        let strings = tr(locale);
+        window.set_window_title(strings.window_title);
+        set_placeholder(
+            &self.subfolder_input,
+            strings.subfolder_placeholder,
+            window,
+            cx,
+        );
+        set_placeholder(
+            &self.directory_input,
+            strings.directory_placeholder,
+            window,
+            cx,
+        );
+        set_placeholder(
+            &self.rename_input,
+            strings.preset_name_placeholder,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn set_language(
+        &mut self,
+        pref: LanguagePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.language = pref;
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.theme_open = false;
+        self.apply_language(window, cx);
+        cx.notify();
+    }
+}
+
+pub(super) fn subscribe_text(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<GhostApp>,
+    apply: impl Fn(&mut OptimizeOptions, String) + 'static + Clone,
+) -> Subscription {
+    cx.subscribe_in(
+        input,
+        window,
+        move |_this, state, event: &InputEvent, window, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let value = state.read(cx).value().to_string();
+            let apply = apply.clone();
+            cx.defer_in(window, move |this, _, cx| {
+                if this.mute {
+                    return;
+                }
+                this.update_options(cx, |opts| apply(opts, value));
+            });
+        },
+    )
+}
+
+pub(super) fn set_input(
+    input: &Entity<InputState>,
+    value: &str,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let value = value.to_string();
+    input.update(cx, |state, cx| {
+        state.set_value(value, window, cx);
+    });
+}
+
+pub(super) fn set_placeholder(
+    input: &Entity<InputState>,
+    placeholder: &str,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let placeholder = placeholder.to_string();
+    input.update(cx, |state, cx| {
+        state.set_placeholder(placeholder, window, cx);
+    });
+}
+
+pub(super) fn resolve_language(pref: LanguagePreference) -> Locale {
+    #[cfg(test)]
+    if pref == LanguagePreference::System {
+        return Locale::ZhCn;
+    }
+    pref.resolve()
+}
+
+pub(super) fn valid_dimension_input(value: &str) -> bool {
+    value.is_empty()
+        || (value.bytes().all(|b| b.is_ascii_digit())
+            && value.parse::<u32>().is_ok_and(|n| n <= 32768))
+}

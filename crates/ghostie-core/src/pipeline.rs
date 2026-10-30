@@ -596,7 +596,10 @@ fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec
     if rgba.len() < (width as usize) * (height as usize) * 4 {
         return Err(Error::Message(
             current_locale()
-                .pick("WebP 像素缓冲长度不正确", "Invalid WebP pixel buffer length")
+                .pick(
+                    "WebP 像素缓冲长度不正确",
+                    "Invalid WebP pixel buffer length",
+                )
                 .into(),
         ));
     }
@@ -679,8 +682,8 @@ fn resize_rgba(
     target_h: u32,
 ) -> Result<(u32, u32, Vec<u8>), Error> {
     let locale = current_locale();
-    let src_image = Image::from_vec_u8(width, height, src.to_vec(), PixelType::U8x4)
-        .map_err(|err| {
+    let src_image =
+        Image::from_vec_u8(width, height, src.to_vec(), PixelType::U8x4).map_err(|err| {
             Error::Message(match locale {
                 Locale::ZhCn => format!("无法读取像素: {err:?}"),
                 Locale::En => format!("Failed to read pixels: {err:?}"),
