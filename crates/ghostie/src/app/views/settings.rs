@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, Entity, MouseButton, Window};
+use gpui_kit::{div, px, rgb, Entity, Window};
 
 use crate::i18n::tr;
 
@@ -370,8 +370,7 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_mouse_up(
-                MouseButton::Left,
+            .on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.update_options(cx, |opts| {
                         opts.save_mode = if custom {

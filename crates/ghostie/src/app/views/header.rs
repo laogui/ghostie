@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton, Window};
+use gpui_kit::{div, px, rgb, Window};
 
 use crate::i18n::tr;
 
@@ -179,8 +179,7 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_mouse_up(
-                MouseButton::Left,
+            .on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.set_theme(pref.clone(), window, cx);
                 }),
@@ -209,8 +208,7 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_mouse_up(
-                MouseButton::Left,
+            .on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.set_language(pref, window, cx);
                 }),

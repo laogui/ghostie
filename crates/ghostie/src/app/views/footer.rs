@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton, Window};
+use gpui_kit::{div, px, rgb, Window};
 
 use crate::i18n::{reveal_label, tr};
 
@@ -136,10 +136,7 @@ impl GhostApp {
                             .when(!primary_disabled, |el| {
                                 el.cursor_pointer()
                                     .hover(move |style| style.bg(rgb(btn_hover)))
-                                    .on_mouse_up(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| this.on_primary(cx)),
-                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.on_primary(cx)))
                             })
                             .child(
                                 Icon::new(primary_icon)

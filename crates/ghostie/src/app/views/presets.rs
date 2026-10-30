@@ -6,7 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton, SharedString, Window};
+use gpui_kit::{div, px, rgb, SharedString, Window};
 
 use crate::i18n::tr;
 
@@ -95,8 +95,7 @@ impl GhostApp {
                                                 palette.text
                                             }))
                                             .child(label)
-                                            .on_mouse_up(
-                                                MouseButton::Left,
+                                            .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     this.select_preset_by_id(
                                                         &id_string, window, cx,
@@ -224,6 +223,7 @@ impl GhostApp {
                                     }))
                                     .child(
                                         h_flex()
+                                            .id(SharedString::from(format!("preset-tab-{id}")))
                                             .items_center()
                                             .px(px(4.))
                                             .py(px(2.))
@@ -243,8 +243,7 @@ impl GhostApp {
                                             .when(editing, |el| {
                                                 el.w(px(96.)).child(Input::new(&self.rename_input))
                                             })
-                                            .on_mouse_up(
-                                                MouseButton::Left,
+                                            .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     if this.renaming_id.is_none() {
                                                         this.select_preset(index, window, cx);

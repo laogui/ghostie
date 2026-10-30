@@ -3,7 +3,7 @@
 use ghostie_core::OptimizeOptions;
 use gpui_kit::component::{h_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton, Window};
+use gpui_kit::{div, px, rgb, Window};
 
 use crate::i18n::{save_summary_line, tr};
 
@@ -28,8 +28,7 @@ impl GhostApp {
             .py(px(10.))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(palette.accent)))
-            .on_mouse_up(
-                MouseButton::Left,
+            .on_click(
                 cx.listener(|this, _, _, cx| {
                     this.settings_open = true;
                     this.menu = None;

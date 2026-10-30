@@ -8,7 +8,10 @@ use ghostie_core::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{px, size, Bounds, Entity, SharedString, Window, WindowBounds, WindowOptions};
+use gpui_kit::{
+    px, size, Bounds, Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, SharedString, Window, WindowBounds, WindowOptions,
+};
 
 use crate::app::platform::path_from_clipboard_line;
 use crate::app::state::valid_dimension_input;
@@ -190,6 +193,72 @@ fn file_picker_can_cancel_without_blocking_the_app(cx: &mut TestAppContext) {
         assert!(app.files.is_empty());
         assert!(app.banner.is_none());
     });
+}
+
+#[gpui_kit::test]
+fn releasing_a_drag_over_the_drop_zone_does_not_open_the_file_picker(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window.bounds().center();
+        let modifiers = Modifiers::default();
+        // A drag from Explorer never presses the button on this window; GPUI
+        // still sees hover and mouse-up, which is what drop handlers release.
+        window.dispatch_event(
+            MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(!cx.did_prompt_for_paths());
+
+    // Guard the other direction: a real press and release must still open it.
+    cx.update_window(handle, |_, window, cx| {
+        let position = window.bounds().center();
+        let modifiers = Modifiers::default();
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
 }
 
 #[gpui_kit::test]

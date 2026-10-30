@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, img, px, relative, rgb, MouseButton, ObjectFit, SharedString, Window};
+use gpui_kit::{div, img, px, relative, rgb, ObjectFit, SharedString, Window};
 
 use crate::i18n::{drop_subtitle, file_list_header, row_meta_line, size_change_label, tr};
 
@@ -33,10 +33,7 @@ impl GhostApp {
             .justify_center()
             .gap(px(8.))
             .cursor_pointer()
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.pick_files(cx)),
-            )
+            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
             .child(
                 div()
                     .size(px(48.))
@@ -171,10 +168,7 @@ impl GhostApp {
                     .text_color(rgb(palette.muted))
                     .cursor_pointer()
                     .hover(|style| style.text_color(rgb(palette.accent)))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.pick_files(cx)),
-                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
                     .child(strings.drop_more_hint),
             )
     }

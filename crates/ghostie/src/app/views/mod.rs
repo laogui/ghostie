@@ -14,7 +14,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{deferred, div, px, relative, rgb, ExternalPaths, MouseButton, Window};
+use gpui_kit::{deferred, div, px, relative, rgb, ExternalPaths, SharedString, Window};
 
 use crate::app::theme::Palette;
 use crate::app::{CloseSheet, GhostApp, PasteClipboard, PopMenu, StartOrPrimary};
@@ -136,8 +136,9 @@ impl GhostApp {
                         .shadow_md()
                         .flex()
                         .flex_col()
-                        .children(items.into_iter().map(|(label, on, pick)| {
+                        .children(items.into_iter().enumerate().map(|(index, (label, on, pick))| {
                             div()
+                                .id(SharedString::from(format!("menu-item-{index}")))
                                 .px(px(8.))
                                 .py(px(5.))
                                 .rounded(px(6.))
@@ -150,8 +151,7 @@ impl GhostApp {
                                 }))
                                 .hover(|style| style.bg(rgb(palette.accent_soft)))
                                 .child(label)
-                                .on_mouse_up(
-                                    MouseButton::Left,
+                                .on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.menu = None;
                                         match pick {

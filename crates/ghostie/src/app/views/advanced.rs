@@ -6,7 +6,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, MouseButton, Window};
+use gpui_kit::{div, px, rgb, SharedString, Window};
 
 use crate::i18n::tr;
 
@@ -41,8 +41,7 @@ impl GhostApp {
                                 .justify_between()
                                 .items_center()
                                 .cursor_pointer()
-                                .on_mouse_up(
-                                    MouseButton::Left,
+                                .on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.advanced_expanded = !this.advanced_expanded;
                                         cx.notify();
@@ -145,9 +144,10 @@ impl GhostApp {
             .bg(rgb(palette.track))
             .rounded(px(8.))
             .p(px(2.))
-            .children(StripMode::all().iter().copied().map(|mode| {
+            .children(StripMode::all().iter().copied().enumerate().map(|(index, mode)| {
                 let on = options.strip == mode;
                 div()
+                    .id(SharedString::from(format!("strip-{index}")))
                     .px(px(8.))
                     .py(px(3.))
                     .rounded(px(6.))
@@ -156,12 +156,9 @@ impl GhostApp {
                     .bg(rgb(if on { palette.accent } else { palette.track }))
                     .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
                     .child(mode.label_in(locale))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.update_options(cx, |opts| opts.strip = mode);
-                        }),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_options(cx, |opts| opts.strip = mode);
+                    }))
             }))
     }
 
@@ -179,9 +176,11 @@ impl GhostApp {
             .children(
                 [InterlaceMode::Off, InterlaceMode::Adam7]
                     .into_iter()
-                    .map(|mode| {
+                    .enumerate()
+                    .map(|(index, mode)| {
                         let on = options.interlace == mode;
                         div()
+                            .id(SharedString::from(format!("interlace-{index}")))
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(6.))
@@ -190,12 +189,9 @@ impl GhostApp {
                             .bg(rgb(if on { palette.accent } else { palette.track }))
                             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
                             .child(mode.label_in(locale))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_options(cx, |opts| opts.interlace = mode);
-                                }),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_options(cx, |opts| opts.interlace = mode);
+                            }))
                     }),
             )
     }
