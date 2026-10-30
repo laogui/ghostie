@@ -98,7 +98,22 @@ pub fn load_config() -> AppConfig {
 
 pub fn load_config_from(path: &Path) -> AppConfig {
     let mut config = match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<AppConfig>(&text).unwrap_or_else(|_| AppConfig::fresh()),
+        Ok(text) => match serde_json::from_str::<AppConfig>(&text) {
+            Ok(config) => config,
+            Err(_) => {
+                // Keep the unreadable file instead of overwriting the user's
+                // presets with factory defaults on the next save.
+                let backup = path.with_extension(format!(
+                    "json.broken-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or_default()
+                ));
+                let _ = fs::rename(path, backup);
+                AppConfig::fresh()
+            }
+        },
         Err(_) => AppConfig::fresh(),
     };
     config.normalize();
@@ -163,6 +178,55 @@ mod tests {
         assert!(config.active().options.preserve_timestamps);
         assert_eq!(config.active().options.suffix, "-min");
         assert_eq!(config.theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn unreadable_config_is_backed_up_not_lost() {
+        let dir = std::env::temp_dir().join(format!("ghostie-cfg-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, b"{ not json").unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.presets.len(), 3);
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("broken"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].path()).unwrap(), b"{ not json");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_configs_keep_the_quality_their_level_produced() {
+        let json = r#"{
+            "version": 1,
+            "active_preset_id": "default",
+            "theme": "system",
+            "presets": [{
+                "id": "default",
+                "name": "均衡",
+                "builtin": true,
+                "options": { "compression_level": 4 }
+            }]
+        }"#;
+        let mut config: AppConfig = serde_json::from_str(json).unwrap();
+        config.normalize();
+        let opts = &config.active().options;
+        assert_eq!(
+            (opts.jpeg_quality, opts.webp_quality, opts.avif_quality),
+            (84, 76, 60)
+        );
+        assert!(opts.shrink_only);
+        assert!(!opts.replace_existing);
+        let fresh = AppConfig::fresh();
+        let opts = &fresh.active().options;
+        assert_eq!(
+            (opts.jpeg_quality, opts.webp_quality, opts.avif_quality),
+            (92, 82, 68)
+        );
     }
 
     #[test]

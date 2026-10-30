@@ -11,6 +11,12 @@ pub enum Error {
     Png(#[from] oxipng::PngError),
     UnsupportedFormat,
     MissingOutputDir,
+    /// The target exists and is not this image's own source.
+    TargetExists(std::path::PathBuf),
+    /// Resizing or converting would drop frames of an animated image.
+    Animated,
+    /// The source is larger than the decode budget.
+    TooLarge,
     Config(String),
     Message(String),
 }
@@ -39,6 +45,32 @@ impl Error {
                 .pick(
                     "请先选择一个用于保存图片的文件夹",
                     "Please choose a folder to save your images first",
+                )
+                .into(),
+            Self::TargetExists(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                match locale {
+                    Locale::ZhCn => format!(
+                        "保存位置已有同名文件「{name}」，为防覆盖已跳过。可在高级设置中开启「替换已存在的文件」"
+                    ),
+                    Locale::En => format!(
+                        "\"{name}\" already exists at the save location, so it was skipped. Turn on \"Replace existing files\" in Advanced to overwrite it"
+                    ),
+                }
+            }
+            Self::Animated => locale
+                .pick(
+                    "这是动图，缩放或转换格式会丢失动画，已跳过。请保持原格式且宽高设为 0",
+                    "This image is animated; resizing or converting would drop its frames, so it was skipped. Keep the original format and 0×0 size",
+                )
+                .into(),
+            Self::TooLarge => locale
+                .pick(
+                    "图片太大了（单边最大 32,768 像素，总像素不超过 1 亿），已跳过",
+                    "This image is too large (max 32,768 px per side, 100M pixels total)",
                 )
                 .into(),
             Self::Config(err) => match locale {

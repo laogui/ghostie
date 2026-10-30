@@ -113,6 +113,24 @@ impl GhostApp {
                                     cx,
                                     |opts, on| opts.keep_original_if_bigger = on,
                                 ))
+                                .child(self.toggle_row(
+                                    "shrink",
+                                    AssetIcon::Scaling,
+                                    false,
+                                    options.shrink_only,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.shrink_only = on,
+                                ))
+                                .child(self.toggle_row(
+                                    "replace",
+                                    AssetIcon::FolderOutput,
+                                    false,
+                                    options.replace_existing,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.replace_existing = on,
+                                ))
                                 .child(self.threads_row(cx, palette, options))
                         }),
                 ),
@@ -209,6 +227,10 @@ impl GhostApp {
             (strings.alpha_title, None)
         } else if id == "mtime" {
             (strings.mtime_title, None)
+        } else if id == "shrink" {
+            (strings.shrink_only_title, None)
+        } else if id == "replace" {
+            (strings.replace_existing_title, None)
         } else {
             (strings.keep_bigger_title, None)
         };
@@ -216,6 +238,8 @@ impl GhostApp {
             "zopfli" => ("info-zopfli", strings.zopfli_help),
             "alpha" => ("info-alpha", strings.alpha_help),
             "mtime" => ("info-mtime", strings.mtime_help),
+            "shrink" => ("info-shrink", strings.shrink_only_help),
+            "replace" => ("info-replace", strings.replace_existing_help),
             _ => ("info-keep", strings.keep_bigger_help),
         };
         h_flex()

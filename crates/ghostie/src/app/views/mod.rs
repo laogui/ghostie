@@ -152,13 +152,15 @@ impl GhostApp {
                                     }))
                                     .hover(|style| style.bg(rgb(palette.accent_soft)))
                                     .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.menu = None;
                                         match pick {
                                             MenuPick::Format(format) => {
                                                 this.update_options(cx, |opts| {
                                                     opts.output_format = format
                                                 });
+                                                // The quality slider edits the new format's value.
+                                                this.sync_widgets(window, cx);
                                             }
                                             MenuPick::Threads(threads) => {
                                                 this.update_options(cx, |opts| {

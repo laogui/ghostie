@@ -1,13 +1,17 @@
 //! Drop zone and the list of queued images.
 
-use ghostie_core::{format_bytes, Locale};
+use ghostie_core::{format_bytes, Locale, OutcomeAction};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, img, px, relative, rgb, ObjectFit, SharedString, Window};
 
-use crate::i18n::{drop_subtitle, file_list_header, row_meta_line, size_change_label, tr};
+use crate::i18n::{
+    drop_subtitle, file_list_header, reveal_label, row_meta_line, size_change_label, tr,
+};
+
+use crate::app::platform::reveal_in_file_manager;
 
 use crate::app::theme::Palette;
 use crate::app::{FileRow, GhostApp, RowStatus, PASTE_HINT};
@@ -205,12 +209,22 @@ impl GhostApp {
             .unwrap_or_else(|| "…".into());
         let (right, detail) = match &file.status {
             RowStatus::Running { .. } => (strings.status_running.into(), None),
-            RowStatus::Done { new_size, kept, .. } => {
-                let detail = if *kept {
-                    Some(strings.status_kept_original.into())
-                } else {
-                    file.original_size
-                        .map(|size| size_change_label(locale, size, *new_size))
+            RowStatus::Done {
+                new_size, action, ..
+            } => {
+                let detail = match action {
+                    OutcomeAction::Copied => Some(strings.status_copied.into()),
+                    OutcomeAction::NotSmallerUntouched => {
+                        Some(strings.status_not_smaller_untouched.into())
+                    }
+                    OutcomeAction::NotSmallerCopied => {
+                        Some(strings.status_not_smaller_copied.into())
+                    }
+                    OutcomeAction::Optimized
+                    | OutcomeAction::Converted
+                    | OutcomeAction::Resized => file
+                        .original_size
+                        .map(|size| size_change_label(locale, size, *new_size)),
                 };
                 (format!("{original} → {}", format_bytes(*new_size)), detail)
             }
@@ -263,7 +277,12 @@ impl GhostApp {
                                                 palette.danger
                                             } else if matches!(
                                                 file.status,
-                                                RowStatus::Done { kept: false, .. }
+                                                RowStatus::Done {
+                                                    action: OutcomeAction::Optimized
+                                                        | OutcomeAction::Converted
+                                                        | OutcomeAction::Resized,
+                                                    ..
+                                                }
                                             ) {
                                                 palette.accent
                                             } else {
@@ -273,6 +292,24 @@ impl GhostApp {
                                         .child(detail),
                                 )
                             }),
+                    )
+                    .when_some(
+                        match &file.status {
+                            RowStatus::Done { output, .. } => Some(output.clone()),
+                            _ => None,
+                        },
+                        |el, output| {
+                            el.child(
+                                Button::new(SharedString::from(format!("reveal-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(AssetIcon::FolderOpen)
+                                    .tooltip(reveal_label(locale))
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        reveal_in_file_manager(&output);
+                                    })),
+                            )
+                        },
                     )
                     .child(status_mark(&file.status, palette))
                     .when(!batch_running, |el| {

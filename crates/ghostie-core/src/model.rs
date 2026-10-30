@@ -18,6 +18,17 @@ fn default_true() -> bool {
 fn default_suffix() -> String {
     "-min".into()
 }
+/// Missing quality fields deserialize as 0 and are migrated in `normalized`.
+fn unset_quality() -> u8 {
+    0
+}
+fn default_avif_threads() -> usize {
+    2
+}
+
+pub const DEFAULT_JPEG_QUALITY: u8 = 92;
+pub const DEFAULT_WEBP_QUALITY: u8 = 82;
+pub const DEFAULT_AVIF_QUALITY: u8 = 68;
 
 /// Where finished files are written.
 ///
@@ -171,8 +182,20 @@ pub struct OptimizeOptions {
     #[serde(default = "default_suffix")]
     pub suffix: String,
     pub output_format: OutputFormat,
+    /// JPEG output quality, 1–100. Only used when a JPEG is re-encoded.
+    #[serde(default = "unset_quality")]
+    pub jpeg_quality: u8,
+    /// WebP output quality, 1–100.
+    #[serde(default = "unset_quality")]
+    pub webp_quality: u8,
+    /// AVIF output quality, 1–100.
+    #[serde(default = "unset_quality")]
+    pub avif_quality: u8,
     pub resize_width: u32,
     pub resize_height: u32,
+    /// Ignore a resize that would enlarge the image.
+    #[serde(default = "default_true")]
+    pub shrink_only: bool,
     pub strip: StripMode,
     pub interlace: InterlaceMode,
     pub zopfli: bool,
@@ -181,7 +204,12 @@ pub struct OptimizeOptions {
     pub preserve_timestamps: bool,
     #[serde(default = "default_true")]
     pub keep_original_if_bigger: bool,
+    /// Replace a file already at the target path (other than the source itself).
+    pub replace_existing: bool,
     pub threads: ThreadSetting,
+    /// Threads per AVIF encode. Set by the batch runner, not saved.
+    #[serde(skip, default = "default_avif_threads")]
+    pub avif_threads: usize,
 }
 
 impl Default for OptimizeOptions {
@@ -195,15 +223,21 @@ impl Default for OptimizeOptions {
             add_suffix: true,
             suffix: default_suffix(),
             output_format: OutputFormat::Original,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
+            webp_quality: DEFAULT_WEBP_QUALITY,
+            avif_quality: DEFAULT_AVIF_QUALITY,
             resize_width: 0,
             resize_height: 0,
+            shrink_only: true,
             strip: StripMode::None,
             interlace: InterlaceMode::Off,
             zopfli: false,
             optimize_alpha: false,
             preserve_timestamps: true,
             keep_original_if_bigger: true,
+            replace_existing: false,
             threads: ThreadSetting::Auto,
+            avif_threads: default_avif_threads(),
         }
     }
 }
@@ -212,6 +246,20 @@ impl OptimizeOptions {
     /// Clamp values that a hand-edited config might get wrong.
     pub fn normalized(mut self) -> Self {
         self.compression_level = self.compression_level.clamp(1, 6);
+        // Configs from before quality had its own fields: keep the quality the
+        // old level produced, so upgrading does not silently change output.
+        if self.jpeg_quality == 0 {
+            self.jpeg_quality = crate::legacy_jpeg_quality(self.compression_level);
+        }
+        if self.webp_quality == 0 {
+            self.webp_quality = crate::legacy_webp_quality(self.compression_level);
+        }
+        if self.avif_quality == 0 {
+            self.avif_quality = crate::legacy_avif_quality(self.compression_level);
+        }
+        self.jpeg_quality = self.jpeg_quality.clamp(1, 100);
+        self.webp_quality = self.webp_quality.clamp(1, 100);
+        self.avif_quality = self.avif_quality.clamp(1, 100);
         self.threads = match self.threads {
             ThreadSetting::Fixed(n) => ThreadSetting::Fixed(n.clamp(1, 64)),
             ThreadSetting::Auto => ThreadSetting::Auto,
@@ -230,19 +278,26 @@ impl OptimizeOptions {
             add_suffix: true,
             suffix: "-min".into(),
             output_format: OutputFormat::Webp,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
+            webp_quality: DEFAULT_WEBP_QUALITY,
+            avif_quality: DEFAULT_AVIF_QUALITY,
             resize_width: 1920,
             resize_height: 0,
+            shrink_only: true,
             strip: StripMode::All,
             interlace: InterlaceMode::Off,
             zopfli: false,
             optimize_alpha: true,
             preserve_timestamps: false,
             keep_original_if_bigger: true,
+            replace_existing: false,
             threads: ThreadSetting::Auto,
+            avif_threads: default_avif_threads(),
         }
     }
 
-    /// Shipped "极限压缩" preset: highest oxipng level, Zopfli, strip, PNG output.
+    /// Shipped "极限压缩" preset: highest oxipng level, Zopfli, strip. Keeps each
+    /// file's format: forcing PNG would turn photos into much larger files.
     pub fn extreme() -> Self {
         Self {
             compression_level: 6,
@@ -252,16 +307,22 @@ impl OptimizeOptions {
             subfolder_name: "optimized".into(),
             add_suffix: false,
             suffix: "-min".into(),
-            output_format: OutputFormat::Png,
+            output_format: OutputFormat::Original,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
+            webp_quality: DEFAULT_WEBP_QUALITY,
+            avif_quality: DEFAULT_AVIF_QUALITY,
             resize_width: 0,
             resize_height: 0,
+            shrink_only: true,
             strip: StripMode::All,
             interlace: InterlaceMode::Off,
             zopfli: true,
             optimize_alpha: true,
             preserve_timestamps: true,
             keep_original_if_bigger: true,
+            replace_existing: false,
             threads: ThreadSetting::Auto,
+            avif_threads: default_avif_threads(),
         }
     }
 }

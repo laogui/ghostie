@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ghostie_core::{
-    collect_image_files, encode_png_rgba, probe_image, run_batch, BatchItem, JobEvent, Probe,
-    SaveMode,
+    collect_image_files_filtered, encode_png_rgba, paste_directory, paste_file_name, probe_image,
+    run_batch, BatchItem, JobEvent, Probe, SaveMode, ScanFilter,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{ExternalPaths, PathPromptOptions, SharedString, Window};
@@ -21,17 +21,30 @@ use crate::i18n::{
 };
 
 use crate::app::platform::{path_from_clipboard_line, reveal_in_file_manager, unique_millis};
-use crate::app::state::set_input;
+use crate::app::state::{set_input, would_overwrite_originals};
 use crate::app::{FileRow, GhostApp, RowStatus};
 
 impl GhostApp {
-    pub(super) fn add_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        _autostart: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let found = collect_image_files(&paths);
+    /// Import files and folders. Files are added at once; folders are scanned
+    /// on a background thread so a huge tree does not freeze the window.
+    pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let filter = ScanFilter::from_options(&self.options());
+        if paths.iter().any(|path| path.is_dir()) {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(collect_image_files_filtered(&paths, &filter, None));
+            });
+            self.scans.push(rx);
+            self.banner = Some(tr(self.locale).scanning_folders.into());
+            self.ensure_poll(cx);
+            cx.notify();
+            return;
+        }
+        let found = collect_image_files_filtered(&paths, &filter, None);
+        self.accept_found(found, cx);
+    }
+
+    fn accept_found(&mut self, found: Vec<PathBuf>, cx: &mut Context<Self>) {
         if found.is_empty() {
             self.banner = Some(tr(self.locale).no_supported_images.into());
             cx.notify();
@@ -80,7 +93,7 @@ impl GhostApp {
 
     pub(super) fn add_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let list = paths.paths().to_vec();
-        self.add_paths(list, false, cx);
+        self.add_paths(list, cx);
     }
 
     pub(super) fn paste_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -95,15 +108,12 @@ impl GhostApp {
                         let width = image.width as u32;
                         let height = image.height as u32;
                         if let Ok(png) = encode_png_rgba(width, height, image.bytes.as_ref()) {
-                            // Clipboard sources may also be the user's final output. Keep
-                            // them outside the disposable thumbnail cache.
-                            let dir = std::env::temp_dir().join("ghostie-paste");
+                            // A pasted image has no folder of its own. Save it where the
+                            // user will find it (the output folder or Pictures/Compressed),
+                            // never in the system temp folder.
+                            let dir = paste_directory(&self.options());
                             let _ = fs::create_dir_all(&dir);
-                            let path = dir.join(format!(
-                                "paste-{}-{}.png",
-                                std::process::id(),
-                                unique_millis()
-                            ));
+                            let path = dir.join(paste_file_name(unique_millis(), self.next_id));
                             if fs::write(&path, png).is_ok() {
                                 paths.push(path);
                             }
@@ -131,7 +141,7 @@ impl GhostApp {
             cx.notify();
             return;
         }
-        self.add_paths(paths, false, cx);
+        self.add_paths(paths, cx);
     }
 
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -145,7 +155,7 @@ impl GhostApp {
         cx.spawn(async move |this, cx| {
             let result = selection.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => this.add_paths(paths, false, cx),
+                Ok(Ok(Some(paths))) => this.add_paths(paths, cx),
                 Ok(Ok(None)) => {}
                 error => {
                     this.banner = Some(file_picker_failed(this.locale, &error));
@@ -204,9 +214,17 @@ impl GhostApp {
             .map(|file| BatchItem {
                 id: file.id,
                 path: file.path.clone(),
+                replace_ok: self.previous_outputs.get(&file.id).cloned(),
             })
             .collect();
         if items.is_empty() {
+            return;
+        }
+        // Replacing originals cannot be undone: ask for every batch, not once.
+        if would_overwrite_originals(&opts) && !self.overwrite_confirmed {
+            self.confirm_overwrite_open = true;
+            self.confirm_overwrite_for_start = true;
+            cx.notify();
             return;
         }
         let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
@@ -216,6 +234,7 @@ impl GhostApp {
             }
         }
         self.running = true;
+        self.started_at = Some(std::time::Instant::now());
         self.banner = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -226,14 +245,31 @@ impl GhostApp {
         cx.notify();
     }
 
+    /// "再跑一次": retry failed and cancelled rows. When there are none, run
+    /// the finished rows again, except those that replaced their own source:
+    /// re-running those would compress an already compressed file (and, for
+    /// lossy formats, lose quality each time).
     pub(super) fn rerun_all(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
+        let retry_failed = self
+            .files
+            .iter()
+            .any(|file| matches!(file.status, RowStatus::Failed { .. } | RowStatus::Cancelled));
         for file in &mut self.files {
-            file.status = RowStatus::Pending;
+            let rerun = match &file.status {
+                RowStatus::Failed { .. } | RowStatus::Cancelled => true,
+                RowStatus::Done { output, .. } => !retry_failed && *output != file.path,
+                _ => false,
+            };
+            if rerun {
+                if let RowStatus::Done { output, .. } = &file.status {
+                    self.previous_outputs.insert(file.id, output.clone());
+                }
+                file.status = RowStatus::Pending;
+            }
         }
-        self.running = false;
         self.start_batch(cx);
     }
 
@@ -260,7 +296,9 @@ impl GhostApp {
         }
         self.request_stop();
         self.probes.clear();
+        self.scans.clear();
         self.files.clear();
+        self.previous_outputs.clear();
         self.banner = None;
         self.running = false;
         cx.notify();
@@ -268,6 +306,13 @@ impl GhostApp {
 
     pub(super) fn on_primary(&mut self, cx: &mut Context<Self>) {
         if self.running {
+            // A double click on "Start" must not immediately stop the batch.
+            if self
+                .started_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(600))
+            {
+                return;
+            }
             self.request_stop();
             self.banner = Some(tr(self.locale).stopping_banner.into());
             cx.notify();
@@ -350,27 +395,51 @@ impl GhostApp {
         }
     }
 
+    /// Poll scan, probe and job channels every 48 ms while any is open. The
+    /// loop ends itself once everything is idle, so an idle window does not
+    /// wake the CPU 20 times a second.
     pub(super) fn ensure_poll(&mut self, cx: &mut Context<Self>) {
-        if self.poll.is_some() {
+        if self.polling {
             return;
         }
-        self.poll = Some(cx.spawn(async move |this, cx| loop {
+        self.polling = true;
+        cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(48))
                 .await;
-            let alive = this.update(cx, |view, cx| {
-                if view.poll_jobs() {
+            let keep_going = this.update(cx, |view, cx| {
+                if view.poll_jobs(cx) {
                     cx.notify();
                 }
+                let busy =
+                    !view.scans.is_empty() || !view.probes.is_empty() || view.events.is_some();
+                if !busy {
+                    view.polling = false;
+                }
+                busy
             });
-            if alive.is_err() {
+            if !matches!(keep_going, Ok(true)) {
                 break;
             }
-        }));
+        })
+        .detach();
     }
 
-    pub(super) fn poll_jobs(&mut self) -> bool {
+    pub(super) fn poll_jobs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut scanned = Vec::new();
+        self.scans.retain(|rx| match rx.try_recv() {
+            Ok(found) => {
+                scanned.push(found);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+        });
+        for found in scanned {
+            changed = true;
+            self.accept_found(found, cx);
+        }
         let mut probe_batch = Vec::new();
         self.probes.retain(|rx| loop {
             match rx.try_recv() {
@@ -466,6 +535,7 @@ impl GhostApp {
                 }
             }
             JobEvent::Finished { outcome, .. } => {
+                self.previous_outputs.remove(&id);
                 if outcome.width > 0 {
                     file.width = Some(outcome.width);
                 }
@@ -479,6 +549,7 @@ impl GhostApp {
                     output: outcome.output,
                     new_size: outcome.new_size,
                     kept: outcome.kept_original,
+                    action: outcome.action,
                 };
             }
             JobEvent::Failed { message, .. } => {

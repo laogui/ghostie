@@ -144,17 +144,92 @@ pub fn is_supported_image(path: &Path) -> bool {
 }
 
 /// Files and folders. Folders are scanned recursively. Symlinks are skipped.
+/// Which files a folder scan leaves out, so dropping a folder that was already
+/// compressed does not feed Ghostie's own results back in (`a-min-min.png`).
+///
+/// The rules apply only to what a scan discovers inside folders. A file the
+/// user dropped or picked by name is always imported.
+#[derive(Debug, Clone, Default)]
+pub struct ScanFilter {
+    /// Skip files whose stem ends with this suffix (the current output suffix).
+    pub skip_suffix: Option<String>,
+    /// Skip folders with this name (the current output subfolder).
+    pub skip_dir_name: Option<String>,
+    /// Skip this folder (the current custom output folder).
+    pub skip_dir: Option<PathBuf>,
+}
+
+impl ScanFilter {
+    pub fn from_options(options: &OptimizeOptions) -> Self {
+        let suffix = safe_suffix(&options.suffix);
+        let skip_dir = (options.save_mode == crate::SaveMode::Custom)
+            .then(|| options.custom_directory.trim())
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir)));
+        Self {
+            skip_suffix: (options.add_suffix && !suffix.is_empty()).then_some(suffix),
+            skip_dir_name: options
+                .add_subfolder
+                .then(|| safe_subfolder(&options.subfolder_name))
+                .flatten(),
+            skip_dir,
+        }
+    }
+
+    fn skips_dir(&self, dir: &Path) -> bool {
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.starts_with('.') {
+            return true;
+        }
+        if self.skip_dir_name.as_deref() == Some(name) {
+            return true;
+        }
+        self.skip_dir
+            .as_ref()
+            .is_some_and(|skip| fs::canonicalize(dir).is_ok_and(|dir| &dir == skip))
+    }
+
+    fn skips_file(&self, file: &Path) -> bool {
+        let Some(suffix) = &self.skip_suffix else {
+            return false;
+        };
+        file.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.len() > suffix.len() && stem.ends_with(suffix.as_str()))
+    }
+}
+
+/// Scan files and folders with the default filter (hidden folders skipped).
 pub fn collect_image_files(paths: &[PathBuf]) -> Vec<PathBuf> {
+    collect_image_files_filtered(paths, &ScanFilter::default(), None)
+}
+
+/// Scan files and folders. `cancel` stops a long scan early.
+pub fn collect_image_files_filtered(
+    paths: &[PathBuf],
+    filter: &ScanFilter,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for path in paths {
-        collect_one(path, &mut out, &mut seen);
+        collect_one(path, filter, true, cancel, &mut out, &mut seen);
     }
     out.sort();
     out
 }
 
-fn collect_one(path: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+fn collect_one(
+    path: &Path,
+    filter: &ScanFilter,
+    top_level: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    out: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        return;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };
@@ -162,13 +237,16 @@ fn collect_one(path: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>)
         return;
     }
     if meta.is_dir() {
+        if !top_level && filter.skips_dir(path) {
+            return;
+        }
         let Ok(rd) = fs::read_dir(path) else {
             return;
         };
         let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         children.sort();
         for child in children {
-            collect_one(&child, out, seen);
+            collect_one(&child, filter, false, cancel, out, seen);
         }
         return;
     }
@@ -180,10 +258,53 @@ fn collect_one(path: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>)
             return;
         }
     }
+    if !top_level && filter.skips_file(path) {
+        return;
+    }
     let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if seen.insert(key.clone()) {
         out.push(key);
     }
+}
+
+/// Where a pasted clipboard image is saved: the custom output folder when
+/// one is set, otherwise Pictures/Compressed. Never the system temp folder,
+/// where results would be hard to find and may be cleaned up.
+pub fn paste_directory(options: &OptimizeOptions) -> PathBuf {
+    let custom = options.custom_directory.trim();
+    if options.save_mode == crate::SaveMode::Custom && !custom.is_empty() {
+        PathBuf::from(custom)
+    } else {
+        PathBuf::from(crate::default_custom_directory())
+    }
+}
+
+/// `paste-YYYYMMDD-HHMMSS-<n>.png` (UTC), unique per call within a process.
+pub fn paste_file_name(unix_millis: u128, unique: u64) -> String {
+    let secs = (unix_millis / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "paste-{y:04}{m:02}{d:02}-{:02}{:02}{:02}-{unique}.png",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -309,6 +430,41 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["a.png".to_string(), "b.JPEG".to_string()]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_scan_skips_previous_outputs_and_hidden_folders() {
+        let dir = std::env::temp_dir().join(format!("ghostie-scan-filter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("web")).unwrap();
+        fs::create_dir_all(dir.join(".cache")).unwrap();
+        fs::write(dir.join("a.png"), b"png").unwrap();
+        fs::write(dir.join("a-min.png"), b"png").unwrap();
+        fs::write(dir.join("web").join("b.png"), b"png").unwrap();
+        fs::write(dir.join(".cache").join("c.png"), b"png").unwrap();
+        let mut options = opts();
+        options.add_subfolder = true;
+        options.subfolder_name = "web".into();
+        let filter = ScanFilter::from_options(&options);
+        let found = collect_image_files_filtered(std::slice::from_ref(&dir), &filter, None);
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.png".to_string()]);
+        // A file named explicitly is always imported.
+        let explicit = collect_image_files_filtered(&[dir.join("a-min.png")], &filter, None);
+        assert_eq!(explicit.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_names_carry_a_utc_timestamp() {
+        // 2026-10-31 05:45:07 UTC
+        assert_eq!(
+            paste_file_name(1_793_425_507_000, 3),
+            "paste-20261031-054507-3.png"
+        );
     }
 
     #[test]
