@@ -21,7 +21,7 @@ use image::{ExtendedColorType, ImageEncoder};
 use rayon::prelude::*;
 
 use crate::paths::{output_path, resolve_format, target_size};
-use crate::{Error, InterlaceMode, OptimizeOptions, StripMode};
+use crate::{current_locale, Error, InterlaceMode, Locale, OptimizeOptions, StripMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -257,7 +257,12 @@ pub fn run_batch(
         if conflicts.contains(&id) {
             let _ = tx.send(JobEvent::Failed {
                 id,
-                message: "输出路径与本批其他图片冲突，请更换输出目录、格式或后缀".into(),
+                message: current_locale()
+                    .pick(
+                        "与其他图片保存后的文件名重名，为防覆盖已跳过。请勾选「文件名加后缀」或更换保存文件夹",
+                        "Another image in this batch would save to the same filename. Enable \"Add filename suffix\" or change the save folder",
+                    )
+                    .into(),
             });
             return;
         }
@@ -466,12 +471,22 @@ fn produce_bytes(
     if sniffed == ImageFormat::Avif && concrete != sniffed {
         // AVIF input is not decoded in this build (that needs libdav1d).
         return Err(Error::Message(
-            "当前构建不能解码 AVIF 输入（编码 AVIF 可用；解码需要 libdav1d）。可改用「原格式」直接复制。".into(),
+            current_locale()
+                .pick(
+                    "暂不支持将 AVIF 图片转换为其他格式（支持将其他图片导出为 AVIF）。如需原样复制，请将输出格式设为「保持原格式」。",
+                    "Converting existing AVIF images to other formats is not supported yet (exporting other images to AVIF works). Choose \"Keep Original\" format to copy as-is.",
+                )
+                .into(),
         ));
     }
     if concrete == ImageFormat::Avif && sniffed == ImageFormat::Avif && resize {
         return Err(Error::Message(
-            "当前构建不能解码 AVIF，因此无法在调整尺寸后重新编码。".into(),
+            current_locale()
+                .pick(
+                    "暂不支持对 AVIF 图片修改尺寸，请将宽高设为 0 以保持原尺寸。",
+                    "Resizing existing AVIF images is not supported yet. Set width and height to 0 to keep original size.",
+                )
+                .into(),
         ));
     }
 
@@ -479,7 +494,12 @@ fn produce_bytes(
     let image = image::load_from_memory(original).map_err(|err| {
         if sniffed == ImageFormat::Avif {
             Error::Message(
-                "当前构建不能解码 AVIF 输入（需要 libdav1d）。编码 AVIF 仍然可用。".into(),
+                current_locale()
+                    .pick(
+                        "暂不支持直接修改 AVIF 图片（但支持将其他图片导出为 AVIF）。",
+                        "Editing existing AVIF images is not supported yet (exporting other formats to AVIF is supported).",
+                    )
+                    .into(),
             )
         } else {
             Error::Image(err)
@@ -524,10 +544,17 @@ fn encode_format(
             encode_webp(rgba, width, height, webp_quality(options.compression_level))
         }
         ImageFormat::Avif => encode_avif(rgba, width, height, options.compression_level),
-        ImageFormat::Gif | ImageFormat::Bmp | ImageFormat::Tiff => Err(Error::Message(format!(
-            "不能把图片编码为 {}。请改用 PNG、WebP、AVIF、JPEG，或保持原格式。",
-            format.label()
-        ))),
+        ImageFormat::Gif | ImageFormat::Bmp | ImageFormat::Tiff => {
+            let label = format.label();
+            Err(Error::Message(match current_locale() {
+                Locale::ZhCn => {
+                    format!("不支持将图片重新保存为 {label} 格式，请在「输出格式」中选择 PNG、WebP、AVIF 或 JPEG。")
+                }
+                Locale::En => format!(
+                    "Saving as {label} is not supported. Choose PNG, WebP, AVIF, or JPEG in Output Format."
+                ),
+            }))
+        }
     }
 }
 
@@ -567,7 +594,11 @@ fn encode_jpeg(rgba: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<
 
 fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec<u8>, Error> {
     if rgba.len() < (width as usize) * (height as usize) * 4 {
-        return Err(Error::Message("WebP 像素缓冲长度不正确".into()));
+        return Err(Error::Message(
+            current_locale()
+                .pick("WebP 像素缓冲长度不正确", "Invalid WebP pixel buffer length")
+                .into(),
+        ));
     }
     let encoder = webp::Encoder::from_rgba(rgba, width, height);
     let memory = encoder.encode(quality);
@@ -629,7 +660,12 @@ fn validate_output_size(width: u32, height: u32) -> Result<(), Error> {
         || u64::from(width) * u64::from(height) > 100_000_000
     {
         return Err(Error::Message(
-            "目标尺寸过大：单边最多 32768 像素，总计最多 1 亿像素".into(),
+            current_locale()
+                .pick(
+                    "设置的尺寸太大了（单边最大 32,768 像素，总像素不超过 1 亿）",
+                    "Target dimensions are too large (max 32,768 px per side, 100M pixels total)",
+                )
+                .into(),
         ));
     }
     Ok(())
@@ -642,13 +678,24 @@ fn resize_rgba(
     target_w: u32,
     target_h: u32,
 ) -> Result<(u32, u32, Vec<u8>), Error> {
+    let locale = current_locale();
     let src_image = Image::from_vec_u8(width, height, src.to_vec(), PixelType::U8x4)
-        .map_err(|err| Error::Message(format!("无法读取像素: {err:?}")))?;
+        .map_err(|err| {
+            Error::Message(match locale {
+                Locale::ZhCn => format!("无法读取像素: {err:?}"),
+                Locale::En => format!("Failed to read pixels: {err:?}"),
+            })
+        })?;
     let mut dst_image = Image::new(target_w, target_h, PixelType::U8x4);
     let mut resizer = Resizer::new();
     resizer
         .resize(&src_image, &mut dst_image, None)
-        .map_err(|err| Error::Message(format!("缩放失败: {err:?}")))?;
+        .map_err(|err| {
+            Error::Message(match locale {
+                Locale::ZhCn => format!("缩放失败: {err:?}"),
+                Locale::En => format!("Resize failed: {err:?}"),
+            })
+        })?;
     let bytes = dst_image.buffer().to_vec();
     Ok((target_w, target_h, bytes))
 }
@@ -677,7 +724,7 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut tmp = tempfile::Builder::new()
-        .prefix(".ghostpng-tmp-")
+        .prefix(".ghostie-tmp-")
         .tempfile_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
@@ -697,7 +744,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ghostpng-{name}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("ghostie-{name}-{nanos}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -846,7 +893,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains("ghostpng"))
+            .filter(|n| n.contains("ghostie"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = fs::remove_dir_all(&dir);

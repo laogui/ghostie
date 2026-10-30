@@ -1,9 +1,12 @@
 //! Presets, optimization options, and the on-disk config.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::{current_locale, LanguagePreference, Locale};
 
 pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_PRESET_ID: &str = "default";
@@ -46,8 +49,12 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     pub fn label(self) -> &'static str {
+        self.label_in(current_locale())
+    }
+
+    pub fn label_in(self, locale: Locale) -> &'static str {
         match self {
-            Self::Original => "原格式",
+            Self::Original => locale.pick("保持原格式", "Keep Original"),
             Self::Png => "PNG",
             Self::Webp => "WebP",
             Self::Avif => "AVIF",
@@ -80,10 +87,14 @@ pub enum StripMode {
 
 impl StripMode {
     pub fn label(self) -> &'static str {
+        self.label_in(current_locale())
+    }
+
+    pub fn label_in(self, locale: Locale) -> &'static str {
         match self {
-            Self::None => "不清除",
-            Self::Safe => "安全",
-            Self::All => "全部",
+            Self::None => locale.pick("保留", "Keep"),
+            Self::Safe => locale.pick("常规", "Safe"),
+            Self::All => locale.pick("彻底", "All"),
         }
     }
 
@@ -102,9 +113,13 @@ pub enum InterlaceMode {
 
 impl InterlaceMode {
     pub fn label(self) -> &'static str {
+        self.label_in(current_locale())
+    }
+
+    pub fn label_in(self, locale: Locale) -> &'static str {
         match self {
-            Self::Off => "关闭",
-            Self::Adam7 => "Adam7",
+            Self::Off => locale.pick("关闭", "Off"),
+            Self::Adam7 => locale.pick("开启", "On"),
         }
     }
 }
@@ -129,8 +144,15 @@ impl ThreadSetting {
     }
 
     pub fn label(self) -> String {
+        self.label_in(current_locale())
+    }
+
+    pub fn label_in(self, locale: Locale) -> String {
         match self {
-            Self::Auto => format!("自动 ({})", self.resolve()),
+            Self::Auto => match locale {
+                Locale::ZhCn => format!("自动 ({})", self.resolve()),
+                Locale::En => format!("Auto ({})", self.resolve()),
+            },
             Self::Fixed(n) => n.to_string(),
         }
     }
@@ -299,6 +321,19 @@ impl Preset {
             options: OptimizeOptions::extreme(),
         }
     }
+
+    /// Display name localized for shipped presets unless renamed by the user.
+    pub fn display_name(&self, locale: Locale) -> &str {
+        if self.id == DEFAULT_PRESET_ID && matches!(self.name.as_str(), "默认" | "Default") {
+            locale.pick("默认", "Default")
+        } else if self.id == "web" && matches!(self.name.as_str(), "网页" | "Web") {
+            locale.pick("网页", "Web")
+        } else if self.id == "extreme" && matches!(self.name.as_str(), "极限压缩" | "Extreme") {
+            locale.pick("极限压缩", "Extreme")
+        } else {
+            &self.name
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -306,6 +341,8 @@ pub struct AppConfig {
     pub version: u32,
     pub active_preset_id: String,
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub language: LanguagePreference,
     pub presets: Vec<Preset>,
 }
 
@@ -321,6 +358,7 @@ impl AppConfig {
             version: CONFIG_VERSION,
             active_preset_id: DEFAULT_PRESET_ID.into(),
             theme: ThemePreference::System,
+            language: LanguagePreference::System,
             presets: vec![Preset::builtin_default(), Preset::web(), Preset::extreme()],
         }
     }
@@ -405,20 +443,55 @@ pub fn save_config_to(config: &AppConfig, path: &Path) -> Result<(), Error> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("读写文件失败: {0}")]
     Io(#[from] std::io::Error),
-    #[error("图片处理失败: {0}")]
     Image(#[from] image::ImageError),
-    #[error("PNG 优化失败: {0}")]
     Png(#[from] oxipng::PngError),
-    #[error("不支持的图片格式")]
     UnsupportedFormat,
-    #[error("请选择输出目录")]
     MissingOutputDir,
-    #[error("配置无法保存: {0}")]
     Config(String),
-    #[error("{0}")]
     Message(String),
+}
+
+impl Error {
+    pub fn localized_message(&self, locale: Locale) -> String {
+        match self {
+            Self::Io(err) => match locale {
+                Locale::ZhCn => format!("文件读写失败，请检查文件是否存在或有权限访问（{err}）"),
+                Locale::En => format!("Could not read or write file ({err})"),
+            },
+            Self::Image(err) => match locale {
+                Locale::ZhCn => format!("无法读取或处理这张图片，文件可能已损坏（{err}）"),
+                Locale::En => format!("Could not process this image; the file may be corrupted ({err})"),
+            },
+            Self::Png(err) => match locale {
+                Locale::ZhCn => format!("PNG 压缩失败（{err}）"),
+                Locale::En => format!("PNG optimization failed ({err})"),
+            },
+            Self::UnsupportedFormat => locale
+                .pick(
+                    "暂不支持这种图片格式",
+                    "This image format is not supported",
+                )
+                .into(),
+            Self::MissingOutputDir => locale
+                .pick(
+                    "请先选择一个用于保存图片的文件夹",
+                    "Please choose a folder to save your images first",
+                )
+                .into(),
+            Self::Config(err) => match locale {
+                Locale::ZhCn => format!("设置保存失败（{err}）"),
+                Locale::En => format!("Could not save settings ({err})"),
+            },
+            Self::Message(msg) => msg.clone(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.localized_message(current_locale()))
+    }
 }
 
 #[cfg(test)]
@@ -468,7 +541,7 @@ mod tests {
 
     #[test]
     fn save_and_load_config_file() {
-        let dir = std::env::temp_dir().join(format!("ghostpng-cfg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ghostie-cfg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
@@ -489,5 +562,28 @@ mod tests {
             4
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn localized_labels_and_preset_names_respect_locale_and_custom_renames() {
+        assert_eq!(OutputFormat::Original.label_in(Locale::ZhCn), "保持原格式");
+        assert_eq!(OutputFormat::Original.label_in(Locale::En), "Keep Original");
+        assert_eq!(StripMode::None.label_in(Locale::ZhCn), "保留");
+        assert_eq!(StripMode::None.label_in(Locale::En), "Keep");
+        assert_eq!(InterlaceMode::Off.label_in(Locale::ZhCn), "关闭");
+        assert_eq!(InterlaceMode::Off.label_in(Locale::En), "Off");
+        assert!(ThreadSetting::Auto.label_in(Locale::ZhCn).starts_with("自动 ("));
+        assert!(ThreadSetting::Auto.label_in(Locale::En).starts_with("Auto ("));
+
+        let default_preset = Preset::builtin_default();
+        assert_eq!(default_preset.display_name(Locale::ZhCn), "默认");
+        assert_eq!(default_preset.display_name(Locale::En), "Default");
+
+        let mut web = Preset::web();
+        assert_eq!(web.display_name(Locale::ZhCn), "网页");
+        assert_eq!(web.display_name(Locale::En), "Web");
+        web.name = "My Web Preset".into();
+        assert_eq!(web.display_name(Locale::ZhCn), "My Web Preset");
+        assert_eq!(web.display_name(Locale::En), "My Web Preset");
     }
 }

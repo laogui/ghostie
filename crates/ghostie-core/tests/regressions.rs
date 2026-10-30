@@ -1,4 +1,4 @@
-use ghostpng_core::*;
+use ghostie_core::*;
 use std::{
     fs,
     path::PathBuf,
@@ -6,7 +6,7 @@ use std::{
 };
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ghostpng-audit-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ghostie-audit-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }

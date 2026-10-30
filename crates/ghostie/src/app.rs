@@ -1,4 +1,4 @@
-//! Single-window desktop UI. All image work happens in `ghostpng-core`.
+//! Single-window desktop UI. All image work happens in `ghostie-core`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,11 +7,11 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ghostpng_core::{
+use ghostie_core::{
     collect_image_files, config_file_path, encode_png_rgba, example_names, format_bytes,
-    format_saved_percent, load_config_from, probe_image, run_batch, save_config_to, AppConfig,
-    BatchItem, InterlaceMode, JobEvent, OptimizeOptions, OutputFormat, Preset, Probe, SaveMode,
-    StripMode, ThemePreference, ThreadSetting, DEFAULT_PRESET_ID,
+    load_config_from, probe_image, run_batch, save_config_to, set_current_locale, AppConfig,
+    BatchItem, InterlaceMode, JobEvent, LanguagePreference, Locale, OptimizeOptions, OutputFormat,
+    Preset, Probe, SaveMode, StripMode, ThemePreference, ThreadSetting, DEFAULT_PRESET_ID,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -19,7 +19,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, Theme, ThemeMode,
+    h_flex, set_locale, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, Theme,
+    ThemeMode,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -28,7 +29,12 @@ use gpui_kit::{
     Subscription, Task, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 
-actions!(ghostpng, [PasteClipboard]);
+use crate::i18n::{
+    clipboard_read_failed, dir_picker_failed, drop_subtitle, file_list_header, file_picker_failed,
+    new_preset_name, reveal_label, row_meta_line, size_change_label, summary_text, tr,
+};
+
+actions!(ghostie, [PasteClipboard]);
 
 const PASTE_HINT: &str = if cfg!(target_os = "macos") {
     "⌘V"
@@ -42,8 +48,8 @@ pub fn run() {
         .run(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys([
-                KeyBinding::new("cmd-v", PasteClipboard, Some("ghostpng")),
-                KeyBinding::new("ctrl-v", PasteClipboard, Some("ghostpng")),
+                KeyBinding::new("cmd-v", PasteClipboard, Some("ghostie")),
+                KeyBinding::new("ctrl-v", PasteClipboard, Some("ghostie")),
             ]);
 
             let bounds = Bounds::centered(None, size(px(980.), px(880.)), cx);
@@ -152,6 +158,7 @@ struct GhostApp {
     focus: FocusHandle,
     config: AppConfig,
     config_path: PathBuf,
+    locale: Locale,
     files: Vec<FileRow>,
     next_id: u64,
     slider: Entity<SliderState>,
@@ -189,6 +196,10 @@ impl GhostApp {
     ) -> Self {
         let mut config = load_config_from(&config_path);
         config.normalize();
+        let locale = resolve_language(config.language);
+        set_current_locale(locale);
+        set_locale(locale.code());
+        let strings = tr(locale);
         let opts = config.active().options.clone();
 
         let slider = cx.new(|_| {
@@ -200,7 +211,7 @@ impl GhostApp {
         });
         let subfolder_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("子文件夹名")
+                .placeholder(strings.subfolder_placeholder)
                 .default_value(opts.subfolder_name.clone())
         });
         let suffix_input = cx.new(|cx| {
@@ -222,14 +233,15 @@ impl GhostApp {
         });
         let directory_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("选择输出目录")
+                .placeholder(strings.directory_placeholder)
                 .default_value(opts.custom_directory.clone())
         });
-        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("预设名称"));
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(strings.preset_name_placeholder));
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        window.set_window_title("Ghostie");
+        window.set_window_title(strings.window_title);
 
         let slider_sub = cx.subscribe_in(
             &slider,
@@ -280,6 +292,7 @@ impl GhostApp {
             focus,
             config,
             config_path,
+            locale,
             files: Vec::new(),
             next_id: 1,
             slider,
@@ -297,7 +310,7 @@ impl GhostApp {
             events: None,
             probes: Vec::new(),
             cache: tempfile::Builder::new()
-                .prefix("ghostpng-session-")
+                .prefix("ghostie-session-")
                 .tempdir()
                 .ok(),
             poll: None,
@@ -382,7 +395,7 @@ impl GhostApp {
         let id = format!("p{}", unique_millis());
         let preset = Preset {
             id: id.clone(),
-            name: format!("预设 {}", self.config.presets.len()),
+            name: new_preset_name(self.locale, self.config.presets.len()),
             builtin: false,
             options,
         };
@@ -402,12 +415,13 @@ impl GhostApp {
         {
             return;
         }
+        let locale = self.locale;
         let name = self
             .config
             .presets
             .iter()
             .find(|preset| preset.id == id)
-            .map(|preset| preset.name.clone())
+            .map(|preset| preset.display_name(locale).to_string())
             .unwrap_or_default();
         self.renaming_id = Some(id);
         self.mute = true;
@@ -503,11 +517,50 @@ impl GhostApp {
         cx.notify();
     }
 
+    fn apply_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = resolve_language(self.config.language);
+        self.locale = locale;
+        set_current_locale(locale);
+        set_locale(locale.code());
+        let strings = tr(locale);
+        window.set_window_title(strings.window_title);
+        set_placeholder(
+            &self.subfolder_input,
+            strings.subfolder_placeholder,
+            window,
+            cx,
+        );
+        set_placeholder(
+            &self.directory_input,
+            strings.directory_placeholder,
+            window,
+            cx,
+        );
+        set_placeholder(
+            &self.rename_input,
+            strings.preset_name_placeholder,
+            window,
+            cx,
+        );
+    }
+
+    fn set_language(
+        &mut self,
+        pref: LanguagePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.language = pref;
+        let _ = save_config_to(&self.config, &self.config_path);
+        self.theme_open = false;
+        self.apply_language(window, cx);
+        cx.notify();
+    }
+
     fn add_paths(&mut self, paths: Vec<PathBuf>, autostart: bool, cx: &mut Context<Self>) {
         let found = collect_image_files(&paths);
         if found.is_empty() {
-            self.banner =
-                Some("没有找到支持的图片（PNG / JPEG / WebP / GIF / BMP / TIFF / AVIF）".into());
+            self.banner = Some(tr(self.locale).no_supported_images.into());
             cx.notify();
             return;
         }
@@ -536,7 +589,7 @@ impl GhostApp {
             fresh.push((id, path));
         }
         if fresh.is_empty() {
-            self.banner = Some("这些图片已经在列表里".into());
+            self.banner = Some(tr(self.locale).already_in_list.into());
             cx.notify();
             return;
         }
@@ -575,7 +628,7 @@ impl GhostApp {
                         if let Ok(png) = encode_png_rgba(width, height, image.bytes.as_ref()) {
                             // Clipboard sources may also be the user's final output. Keep
                             // them outside the disposable thumbnail cache.
-                            let dir = std::env::temp_dir().join("ghostpng-paste");
+                            let dir = std::env::temp_dir().join("ghostie-paste");
                             let _ = fs::create_dir_all(&dir);
                             let path = dir.join(format!(
                                 "paste-{}-{}.png",
@@ -599,13 +652,13 @@ impl GhostApp {
                 }
             }
             Err(err) => {
-                self.banner = Some(format!("无法读取剪贴板: {err}"));
+                self.banner = Some(clipboard_read_failed(self.locale, &err));
                 cx.notify();
                 return;
             }
         }
         if paths.is_empty() {
-            self.banner = Some("剪贴板里没有图片或文件路径".into());
+            self.banner = Some(tr(self.locale).clipboard_empty.into());
             cx.notify();
             return;
         }
@@ -613,11 +666,12 @@ impl GhostApp {
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let prompt = tr(self.locale).prompt_pick_files;
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some("选择图片或文件夹".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
             let result = selection.await;
@@ -625,7 +679,7 @@ impl GhostApp {
                 Ok(Ok(Some(paths))) => this.add_paths(paths, true, cx),
                 Ok(Ok(None)) => {}
                 error => {
-                    this.banner = Some(format!("无法打开文件选择框: {error:?}"));
+                    this.banner = Some(file_picker_failed(this.locale, &error));
                     cx.notify();
                 }
             });
@@ -634,11 +688,12 @@ impl GhostApp {
     }
 
     fn pick_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = tr(self.locale).prompt_pick_dir;
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择输出目录".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = selection.await;
@@ -655,7 +710,7 @@ impl GhostApp {
                 }
                 Ok(Ok(None)) => {}
                 error => {
-                    this.banner = Some(format!("无法打开目录选择框: {error:?}"));
+                    this.banner = Some(dir_picker_failed(this.locale, &error));
                     cx.notify();
                 }
             });
@@ -670,7 +725,7 @@ impl GhostApp {
         let opts = self.options();
         if opts.save_mode == SaveMode::Custom && opts.custom_directory.trim().is_empty() {
             self.autostart = false;
-            self.banner = Some("请先选择输出目录".into());
+            self.banner = Some(tr(self.locale).select_output_dir_first.into());
             cx.notify();
             return;
         }
@@ -737,7 +792,7 @@ impl GhostApp {
     fn on_primary(&mut self, cx: &mut Context<Self>) {
         if self.running {
             self.request_stop();
-            self.banner = Some("正在停止，已在处理的图片会完成，等待中的任务将取消".into());
+            self.banner = Some(tr(self.locale).stopping_banner.into());
             cx.notify();
             return;
         }
@@ -765,12 +820,13 @@ impl GhostApp {
     }
 
     fn primary_label(&self) -> &'static str {
+        let strings = tr(self.locale);
         if self.running {
-            "停止"
+            strings.stop
         } else if self.primary_is_rerun() {
-            "重新压缩"
+            strings.recompress
         } else {
-            "开始压缩"
+            strings.start_compress
         }
     }
 
@@ -844,10 +900,11 @@ impl GhostApp {
             }
         }
         if jobs_closed {
+            let interrupted = tr(self.locale).worker_interrupted;
             for file in &mut self.files {
                 if matches!(file.status, RowStatus::Running { .. }) {
                     file.status = RowStatus::Failed {
-                        message: "处理任务意外中断，请重试".into(),
+                        message: interrupted.into(),
                     };
                 }
             }
@@ -944,10 +1001,7 @@ impl GhostApp {
 
     fn summary(&self) -> (String, Option<String>) {
         if self.files.is_empty() {
-            return (
-                "尚未添加图片 · 支持 PNG / JPEG / WebP / GIF / BMP / TIFF".into(),
-                None,
-            );
+            return (tr(self.locale).empty_summary.into(), None);
         }
         let total = self.files.len();
         let done = self
@@ -973,14 +1027,12 @@ impl GhostApp {
         let pct = if original == 0 {
             None
         } else {
-            Some(size_change_label(original, produced))
+            Some(size_change_label(self.locale, original, produced))
         };
-        let change = if original >= produced {
-            format!("共节省 {}", format_bytes(original - produced))
-        } else {
-            format!("共增加 {}", format_bytes(produced - original))
-        };
-        (format!("已处理 {done} / {total} · {change}"), pct)
+        (
+            summary_text(self.locale, done, total, original, produced),
+            pct,
+        )
     }
 
     fn overall(&self) -> f32 {
@@ -1028,8 +1080,8 @@ impl Render for GhostApp {
             .then(|| self.theme_popover(window, cx, &palette));
 
         div()
-            .id("ghostpng-root")
-            .key_context("ghostpng")
+            .id("ghostie-root")
+            .key_context("ghostie")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &PasteClipboard, window, cx| {
                 this.paste_clipboard(window, cx);
@@ -1081,6 +1133,7 @@ impl GhostApp {
         cx: &mut Context<Self>,
         _palette: &Palette,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         h_flex()
             .px(px(8.))
             .h(px(28.))
@@ -1091,7 +1144,7 @@ impl GhostApp {
                     .ghost()
                     .small()
                     .icon(IconName::Settings)
-                    .tooltip("外观")
+                    .tooltip(strings.settings_tooltip)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.theme_open = !this.theme_open;
                         cx.notify();
@@ -1105,7 +1158,9 @@ impl GhostApp {
         cx: &mut Context<Self>,
         palette: &Palette,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let current = self.config.theme.clone();
+        let current_lang = self.config.language;
         div()
             .occlude()
             .absolute()
@@ -1121,8 +1176,16 @@ impl GhostApp {
             .flex()
             .flex_col()
             .gap(px(4.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .child(strings.appearance_section),
+            )
             .child(self.theme_choice(
-                "跟随系统",
+                strings.theme_system,
                 ThemePreference::System,
                 current.clone(),
                 window,
@@ -1130,21 +1193,70 @@ impl GhostApp {
                 palette,
             ))
             .child(self.theme_choice(
-                "浅色",
+                strings.theme_light,
                 ThemePreference::Light,
                 current.clone(),
                 window,
                 cx,
                 palette,
             ))
-            .child(self.theme_choice("深色", ThemePreference::Dark, current, window, cx, palette))
+            .child(self.theme_choice(
+                strings.theme_dark,
+                ThemePreference::Dark,
+                current,
+                window,
+                cx,
+                palette,
+            ))
+            .child(
+                div()
+                    .my(px(2.))
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgb(palette.border)),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .child(strings.language_section),
+            )
+            .child(self.language_choice(
+                "lang-system",
+                strings.lang_system,
+                LanguagePreference::System,
+                current_lang,
+                window,
+                cx,
+                palette,
+            ))
+            .child(self.language_choice(
+                "lang-zh",
+                "简体中文",
+                LanguagePreference::ZhCn,
+                current_lang,
+                window,
+                cx,
+                palette,
+            ))
+            .child(self.language_choice(
+                "lang-en",
+                "English",
+                LanguagePreference::En,
+                current_lang,
+                window,
+                cx,
+                palette,
+            ))
             .child(
                 div()
                     .px(px(8.))
                     .pt(px(6.))
                     .text_xs()
                     .text_color(rgb(palette.muted))
-                    .child("Ghostie · PNG 由 oxipng 无损优化"),
+                    .child(strings.about_footer),
             )
     }
 
@@ -1178,12 +1290,46 @@ impl GhostApp {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn language_choice(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        pref: LanguagePreference,
+        current: LanguagePreference,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        palette: &Palette,
+    ) -> impl IntoElement {
+        let on = current == pref;
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .bg(rgb(if on {
+                palette.accent_soft
+            } else {
+                palette.card
+            }))
+            .hover(|style| style.bg(rgb(palette.accent_soft)))
+            .child(label)
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.set_language(pref, window, cx);
+                }),
+            )
+    }
+
     fn drop_zone(
         &self,
         _: &mut Window,
         cx: &mut Context<Self>,
         palette: &Palette,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         v_flex()
             .h(px(210.))
             .rounded(px(16.))
@@ -1215,15 +1361,13 @@ impl GhostApp {
             .child(
                 div()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("拖拽图片或文件夹到这里"),
+                    .child(strings.drop_title),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(palette.muted))
-                    .child(format!(
-                        "或 点击选择文件 · 也可 {PASTE_HINT} 粘贴 · 拖入后按当前预设自动压缩"
-                    )),
+                    .child(drop_subtitle(self.locale, PASTE_HINT)),
             )
             .child(
                 h_flex().gap(px(6.)).pt(px(4.)).children(
@@ -1251,6 +1395,8 @@ impl GhostApp {
         cx: &mut Context<Self>,
         palette: &Palette,
     ) -> impl IntoElement {
+        let locale = self.locale;
+        let strings = tr(locale);
         let progress = self.overall();
         let processed = self
             .files
@@ -1278,14 +1424,12 @@ impl GhostApp {
                         div()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child(if self.running {
-                                format!(
-                                    "正在压缩 · 已处理 {processed} / {} 个文件",
-                                    self.files.len()
-                                )
-                            } else {
-                                format!("{} 个文件", self.files.len())
-                            }),
+                            .child(file_list_header(
+                                locale,
+                                self.running,
+                                processed,
+                                self.files.len(),
+                            )),
                     )
                     .child(
                         h_flex()
@@ -1295,14 +1439,14 @@ impl GhostApp {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Plus)
-                                    .label("添加文件")
+                                    .label(strings.add_files)
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
                             .child(
                                 Button::new("paste")
                                     .ghost()
                                     .xsmall()
-                                    .label("粘贴")
+                                    .label(strings.paste)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.paste_clipboard(window, cx);
                                     })),
@@ -1311,7 +1455,7 @@ impl GhostApp {
                                 Button::new("clear-top")
                                     .ghost()
                                     .xsmall()
-                                    .label("清空")
+                                    .label(strings.clear)
                                     .disabled(self.running)
                                     .on_click(cx.listener(|this, _, _, cx| this.clear_files(cx))),
                             ),
@@ -1331,7 +1475,11 @@ impl GhostApp {
                     .id("file-rows")
                     .max_h(px(320.))
                     .overflow_y_scroll()
-                    .children(self.files.iter().map(|file| file_row(file, palette))),
+                    .children(
+                        self.files
+                            .iter()
+                            .map(|file| file_row(file, palette, locale)),
+                    ),
             )
             .child(
                 div()
@@ -1339,7 +1487,7 @@ impl GhostApp {
                     .text_xs()
                     .text_center()
                     .text_color(rgb(palette.muted))
-                    .child("继续拖入图片以追加"),
+                    .child(strings.drop_more_hint),
             )
     }
 
@@ -1349,6 +1497,8 @@ impl GhostApp {
         cx: &mut Context<Self>,
         palette: &Palette,
     ) -> impl IntoElement {
+        let locale = self.locale;
+        let strings = tr(locale);
         let active = self
             .config
             .presets
@@ -1374,7 +1524,7 @@ impl GhostApp {
                                 let on = index == active;
                                 let builtin = preset.builtin;
                                 let id = preset.id.clone();
-                                let name = preset.name.clone();
+                                let name = preset.display_name(locale).to_string();
                                 let editing = renaming.as_deref() == Some(preset.id.as_str());
                                 h_flex()
                                     .gap(px(2.))
@@ -1413,7 +1563,7 @@ impl GhostApp {
                                                 .px(px(4.))
                                                 .text_xs()
                                                 .text_color(rgb(palette.accent))
-                                                .child("内置"),
+                                                .child(strings.builtin_badge),
                                         )
                                     })
                                     .when(on && !builtin, |el| {
@@ -1422,8 +1572,8 @@ impl GhostApp {
                                             Button::new(SharedString::from(format!("rename-{id}")))
                                                 .ghost()
                                                 .xsmall()
-                                                .label("改")
-                                                .tooltip("重命名")
+                                                .label(strings.rename_short)
+                                                .tooltip(strings.rename_tooltip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.begin_rename(
@@ -1441,7 +1591,7 @@ impl GhostApp {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(IconName::Close)
-                                                .tooltip("删除预设")
+                                                .tooltip(strings.delete_preset_tooltip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.delete_preset(&id, window, cx);
@@ -1456,7 +1606,7 @@ impl GhostApp {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip("新建预设")
+                            .tooltip(strings.new_preset_tooltip)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_preset(window, cx)),
                             ),
@@ -1469,7 +1619,7 @@ impl GhostApp {
                     .text_xs()
                     .text_color(rgb(palette.muted))
                     .child(div().size(px(6.)).rounded_full().bg(rgb(palette.accent)))
-                    .child("预设修改自动保存"),
+                    .child(strings.autosave_hint),
             )
     }
 
@@ -1519,6 +1669,7 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         card(palette).child(
             v_flex()
                 .gap(px(8.))
@@ -1533,11 +1684,12 @@ impl GhostApp {
                                 .child(
                                     div()
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .child("压缩等级 Compression Level"),
+                                        .child(strings.compression_level_title),
                                 )
-                                .child(
-                                    parameter_help("info-level", "仅影响 PNG 优化。等级越高，通常越慢、文件可能更小，不会降低画质。日常使用可选 2～3。"),
-                                ),
+                                .child(parameter_help(
+                                    "info-level",
+                                    strings.compression_level_help,
+                                )),
                         )
                         .child(
                             div()
@@ -1553,8 +1705,8 @@ impl GhostApp {
                         .justify_between()
                         .text_xs()
                         .text_color(rgb(palette.muted))
-                        .child("1  快速")
-                        .child("最小体积  6"),
+                        .child(strings.level_fast)
+                        .child(strings.level_smallest),
                 ),
         )
     }
@@ -1568,7 +1720,13 @@ impl GhostApp {
         sub_example: &str,
         suffix_example: &str,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let custom = options.save_mode == SaveMode::Custom;
+        let has_subfolder = options.add_subfolder
+            && ghostie_core::safe_subfolder(&options.subfolder_name).is_some();
+        let has_suffix =
+            options.add_suffix && !ghostie_core::safe_suffix(&options.suffix).is_empty();
+        let saves_new = custom || has_subfolder || has_suffix;
         card(palette).child(
             v_flex()
                 .gap(px(10.))
@@ -1576,19 +1734,25 @@ impl GhostApp {
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(
-                            div()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(parameter_label("info-save", "保存到 Save Into", "原目录以输入图片所在目录为起点；自定义目录使用所选位置。未添加子文件夹或后缀、且格式不变时，原目录模式会覆盖原文件。")),
-                        )
+                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                            parameter_label(
+                                "info-save",
+                                strings.save_into_title,
+                                strings.save_into_help,
+                            ),
+                        ))
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(if custom { palette.muted } else { palette.warn }))
-                                .child(if custom {
-                                    "输出到新文件"
+                                .text_color(rgb(if saves_new {
+                                    palette.muted
                                 } else {
-                                    "将覆盖原图"
+                                    palette.warn
+                                }))
+                                .child(if saves_new {
+                                    strings.saves_new_file
+                                } else {
+                                    strings.overwrites_original
                                 }),
                         ),
                 )
@@ -1599,14 +1763,19 @@ impl GhostApp {
                             .gap(px(8.))
                             .items_center()
                             .child(div().flex_1().child(Input::new(&self.directory_input)))
-                            .child(Button::new("pick-dir").small().label("选择…").on_click(
-                                cx.listener(|this, _, window, cx| this.pick_dir(window, cx)),
-                            )),
+                            .child(
+                                Button::new("pick-dir")
+                                    .small()
+                                    .label(strings.browse_dir)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.pick_dir(window, cx)),
+                                    ),
+                            ),
                     )
                 })
                 .child(self.check_row(
                     "subfolder",
-                    "添加子文件夹",
+                    strings.add_subfolder,
                     sub_example,
                     options.add_subfolder,
                     &self.subfolder_input,
@@ -1616,7 +1785,7 @@ impl GhostApp {
                 ))
                 .child(self.check_row(
                     "suffix",
-                    "添加后缀",
+                    strings.add_suffix,
                     suffix_example,
                     options.add_suffix,
                     &self.suffix_input,
@@ -1633,6 +1802,7 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let custom = options.save_mode == SaveMode::Custom;
         h_flex()
             .bg(rgb(palette.track))
@@ -1641,7 +1811,7 @@ impl GhostApp {
             .gap(px(4.))
             .child(self.mode_chip(
                 "save-original",
-                "原目录 Original",
+                strings.save_original_mode,
                 !custom,
                 palette,
                 cx,
@@ -1649,7 +1819,7 @@ impl GhostApp {
             ))
             .child(self.mode_chip(
                 "save-custom",
-                "自定义目录 Custom",
+                strings.save_custom_mode,
                 custom,
                 palette,
                 cx,
@@ -1704,11 +1874,12 @@ impl GhostApp {
         palette: &Palette,
         set: impl Fn(&mut OptimizeOptions, bool) + 'static,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let example = example.to_string();
         let (help_id, help) = if id == "subfolder" {
-            ("info-subfolder", "在保存目录下新建子文件夹，集中存放输出图片。右侧可修改文件夹名，旁边的路径示例会随之更新。")
+            ("info-subfolder", strings.subfolder_help)
         } else {
-            ("info-suffix", "在文件名末尾、扩展名前添加文字，例如 photo_min.png。用于区分原图和压缩结果；取消勾选时不添加。")
+            ("info-suffix", strings.suffix_help)
         };
         h_flex()
             .items_center()
@@ -1753,36 +1924,63 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let locale = self.locale;
+        let strings = tr(locale);
         let open = matches!(self.menu, Some(PopMenu::Format));
         card(palette).child(
-            h_flex().justify_between().items_center().child(
-                h_flex().gap(px(6.)).child(
-                    div().font_weight(gpui_kit::FontWeight::MEDIUM).child("输出格式 Output Format"),
-                ).child(
-                    parameter_help("info-format", "原格式保持文件类型；PNG 使用无损优化。转换为 WebP、AVIF 或 JPEG 使用有损编码，可能损失细节；JPEG 不支持透明背景。"),
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(strings.output_format_title),
+                        )
+                        .child(parameter_help("info-format", strings.output_format_help)),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("format-menu")
+                                .small()
+                                .label(options.output_format.label_in(locale).to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.menu = match this.menu {
+                                        Some(PopMenu::Format) => None,
+                                        _ => Some(PopMenu::Format),
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                        .when(open, |el| {
+                            el.child(
+                                self.option_menu(
+                                    cx,
+                                    palette,
+                                    OutputFormat::all()
+                                        .iter()
+                                        .copied()
+                                        .map(|format| {
+                                            (
+                                                format.label_in(locale).to_string(),
+                                                format == options.output_format,
+                                                MenuPick::Format(format),
+                                            )
+                                        })
+                                        .collect(),
+                                ),
+                            )
+                        }),
                 ),
-            ).child(
-                div().relative().child(
-                    Button::new("format-menu")
-                        .small()
-                        .label(options.output_format.label().to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu = match this.menu {
-                                Some(PopMenu::Format) => None,
-                                _ => Some(PopMenu::Format),
-                            };
-                            cx.notify();
-                        })),
-                ).when(open, |el| {
-                    el.child(self.option_menu(cx, palette, OutputFormat::all().iter().copied().map(|format| {
-                        (format.label().to_string(), format == options.output_format, MenuPick::Format(format))
-                    }).collect()))
-                }),
-            ),
         )
     }
 
     fn resize_card(&self, palette: &Palette, options: &OptimizeOptions) -> impl IntoElement {
+        let strings = tr(self.locale);
         card(palette).child(
             v_flex()
                 .gap(px(8.))
@@ -1792,36 +1990,50 @@ impl GhostApp {
                         .child(
                             div()
                                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(parameter_label("info-resize", "尺寸调整 Resize (px)", "宽高都填 0 时不缩放；只填一边时按比例缩放。两边都填写会使用指定尺寸，可能拉伸图片。单位为像素。")),
+                                .child(parameter_label(
+                                    "info-resize",
+                                    strings.resize_title,
+                                    strings.resize_help,
+                                )),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child("0 = 保持原尺寸"),
+                                .child(strings.keep_original_size_hint),
                         ),
                 )
                 .child(
                     h_flex()
                         .gap(px(8.))
                         .items_center()
-                        .child(div().text_sm().text_color(rgb(palette.muted)).child("宽"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child(strings.width_label),
+                        )
                         .child(
                             div()
                                 .w(px(88.))
                                 .child(Input::new(&self.width_input).id("resize-width")),
                         )
                         .child(div().text_color(rgb(palette.muted)).child("×"))
-                        .child(div().text_sm().text_color(rgb(palette.muted)).child("高"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child(strings.height_label),
+                        )
                         .child(div().w(px(88.)).child(Input::new(&self.height_input))),
                 )
                 .child(div().text_xs().text_color(rgb(palette.muted)).child(
                     if options.resize_width == 0 && options.resize_height == 0 {
-                        "只填一边时按比例缩放".to_string()
+                        strings.resize_hint_both_zero.to_string()
                     } else if options.resize_width == 0 || options.resize_height == 0 {
-                        "保持宽高比".to_string()
+                        strings.resize_hint_one_side.to_string()
                     } else {
-                        "宽和高都填写时使用精确像素".to_string()
+                        strings.resize_hint_exact.to_string()
                     },
                 )),
         )
@@ -1833,26 +2045,27 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         card(palette).child(
             v_flex()
                 .gap(px(10.))
                 .child(
                     div()
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child("元数据与选项 Advanced"),
+                        .child(strings.advanced_title),
                 )
                 .child(self.labeled_row(
                     palette,
-                    "清除元数据 Strip",
+                    strings.strip_title,
                     "info-strip",
-                    "PNG：不清除会保留元数据；安全会移除文字、时间等不影响显示的信息；全部还可能移除色彩信息，影响显示颜色。其他格式重新编码时也会丢弃元数据。",
+                    strings.strip_help,
                     self.strip_switch(cx, palette, options),
                 ))
                 .child(self.labeled_row(
                     palette,
-                    "隔行扫描 Interlace",
+                    strings.interlace_title,
                     "info-interlace",
-                    "仅影响 PNG。Adam7 让图片在下载时逐步变清晰，但通常会增大文件。以减小体积为目标时建议关闭。",
+                    strings.interlace_help,
                     self.interlace_switch(cx, palette, options),
                 ))
                 .child(
@@ -1894,6 +2107,7 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let locale = self.locale;
         h_flex()
             .bg(rgb(palette.track))
             .rounded(px(8.))
@@ -1908,7 +2122,7 @@ impl GhostApp {
                     .cursor_pointer()
                     .bg(rgb(if on { palette.accent } else { palette.track }))
                     .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
-                    .child(mode.label())
+                    .child(mode.label_in(locale))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1924,34 +2138,32 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let locale = self.locale;
         h_flex()
             .bg(rgb(palette.track))
             .rounded(px(8.))
             .p(px(2.))
             .children(
-                [
-                    (InterlaceMode::Off, "关闭"),
-                    (InterlaceMode::Adam7, "Adam7"),
-                ]
-                .into_iter()
-                .map(|(mode, label)| {
-                    let on = options.interlace == mode;
-                    div()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .text_xs()
-                        .cursor_pointer()
-                        .bg(rgb(if on { palette.accent } else { palette.track }))
-                        .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
-                        .child(label)
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_options(cx, |opts| opts.interlace = mode);
-                            }),
-                        )
-                }),
+                [InterlaceMode::Off, InterlaceMode::Adam7]
+                    .into_iter()
+                    .map(|mode| {
+                        let on = options.interlace == mode;
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_xs()
+                            .cursor_pointer()
+                            .bg(rgb(if on { palette.accent } else { palette.track }))
+                            .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
+                            .child(mode.label_in(locale))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_options(cx, |opts| opts.interlace = mode);
+                                }),
+                            )
+                    }),
             )
     }
 
@@ -1964,20 +2176,21 @@ impl GhostApp {
         cx: &mut Context<Self>,
         set: impl Fn(&mut OptimizeOptions, bool) + 'static,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let (title, hint) = if zopfli {
-            ("Zopfli 极限压缩", Some("很慢"))
+            (strings.zopfli_title, Some(strings.zopfli_slow_badge))
         } else if id == "alpha" {
-            ("优化透明像素 Alpha", None)
+            (strings.alpha_title, None)
         } else if id == "mtime" {
-            ("保留文件时间戳", None)
+            (strings.mtime_title, None)
         } else {
-            ("结果更大时保留原图", None)
+            (strings.keep_bigger_title, None)
         };
         let (help_id, help) = match id {
-            "zopfli" => ("info-zopfli", "仅影响 PNG。尝试更耗时的无损压缩，可能再缩小一点体积，但会明显变慢。日常使用建议关闭，追求最小体积时再开启。"),
-            "alpha" => ("info-alpha", "仅影响 PNG。允许修改完全透明像素中不可见的颜色，以减小文件体积；正常显示不变，需要保留隐藏颜色供后续编辑时请关闭。"),
-            "mtime" => ("info-mtime", "让输出文件的修改时间与原图一致，方便按原来的时间排序。此选项不控制图片内部的拍摄时间等元数据。"),
-            _ => ("info-keep", "结果不比原图小时保留原图。同格式另存时复制原图；转换格式时不生成更大的新文件，尺寸调整也可能因此不生效。建议开启。"),
+            "zopfli" => ("info-zopfli", strings.zopfli_help),
+            "alpha" => ("info-alpha", strings.alpha_help),
+            "mtime" => ("info-mtime", strings.mtime_help),
+            _ => ("info-keep", strings.keep_bigger_help),
         };
         h_flex()
             .justify_between()
@@ -2019,19 +2232,25 @@ impl GhostApp {
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
+        let locale = self.locale;
+        let strings = tr(locale);
         let open = matches!(self.menu, Some(PopMenu::Threads));
         let choices = thread_choices();
         h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().child(parameter_label("info-threads", "并行线程 Threads", "控制同时处理图片的工作线程数。自动按 CPU 可用线程数设置；调低可减少资源占用，多图批量处理时调高通常更快，但会占用更多内存。")))
+            .child(div().text_sm().child(parameter_label(
+                "info-threads",
+                strings.threads_title,
+                strings.threads_help,
+            )))
             .child(
                 div()
                     .relative()
                     .child(
                         Button::new("threads-menu")
                             .small()
-                            .label(options.threads.label())
+                            .label(options.threads.label_in(locale))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.menu = match this.menu {
                                     Some(PopMenu::Threads) => None,
@@ -2050,7 +2269,7 @@ impl GhostApp {
                                     .into_iter()
                                     .map(|choice| {
                                         let on = choice == current;
-                                        (choice.label(), on, MenuPick::Threads(choice))
+                                        (choice.label_in(locale), on, MenuPick::Threads(choice))
                                     })
                                     .collect(),
                             ),
@@ -2147,6 +2366,7 @@ impl GhostApp {
         cx: &mut Context<Self>,
         palette: &Palette,
     ) -> impl IntoElement {
+        let strings = tr(self.locale);
         let (text, pct) = self.summary();
         let empty = self.files.is_empty();
         let label = self.primary_label();
@@ -2182,14 +2402,14 @@ impl GhostApp {
                     .child(
                         Button::new("reveal")
                             .small()
-                            .label(reveal_label())
+                            .label(reveal_label(self.locale))
                             .disabled(empty)
                             .on_click(cx.listener(|this, _, _, _| this.reveal())),
                     )
                     .child(
                         Button::new("clear")
                             .small()
-                            .label("清空")
+                            .label(strings.clear)
                             .disabled(empty || self.running)
                             .on_click(cx.listener(|this, _, _, cx| this.clear_files(cx))),
                     )
@@ -2232,18 +2452,8 @@ fn card(palette: &Palette) -> gpui_kit::Div {
         .rounded(px(14.))
 }
 
-fn size_change_label(original: u64, produced: u64) -> String {
-    let percent = format_saved_percent(original, produced);
-    if original == 0 || original == produced {
-        "体积未变".into()
-    } else if produced < original {
-        format!("节省 {}", percent.trim_start_matches('-'))
-    } else {
-        format!("体积增加 {}", percent.trim_start_matches('+'))
-    }
-}
-
-fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
+fn file_row(file: &FileRow, palette: &Palette, locale: Locale) -> impl IntoElement {
+    let strings = tr(locale);
     let running = matches!(file.status, RowStatus::Running { .. });
     let bg = if running {
         palette.accent_soft
@@ -2254,7 +2464,7 @@ fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
         (Some(w), Some(h)) if w > 0 && h > 0 => format!("{w}×{h}"),
         _ => {
             if file.format_label.is_empty() {
-                "读取中".into()
+                strings.reading_dims.into()
             } else {
                 file.format_label.to_string()
             }
@@ -2265,20 +2475,20 @@ fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
         .map(format_bytes)
         .unwrap_or_else(|| "…".into());
     let (right, detail) = match &file.status {
-        RowStatus::Running { .. } => ("正在压缩…".into(), None),
+        RowStatus::Running { .. } => (strings.status_running.into(), None),
         RowStatus::Done { new_size, kept, .. } => {
             let detail = if *kept {
-                Some("无需压缩，已保留原文件".into())
+                Some(strings.status_kept_original.into())
             } else {
                 file.original_size
-                    .map(|size| size_change_label(size, *new_size))
+                    .map(|size| size_change_label(locale, size, *new_size))
             };
             (format!("{original} → {}", format_bytes(*new_size)), detail)
         }
-        RowStatus::Failed { message } => ("压缩失败".into(), Some(message.clone())),
-        RowStatus::Cancelled => ("已停止".into(), None),
-        RowStatus::Pending => ("等待压缩".into(), None),
-        RowStatus::Probing => ("正在读取…".into(), None),
+        RowStatus::Failed { message } => (strings.status_failed.into(), Some(message.clone())),
+        RowStatus::Cancelled => (strings.status_cancelled.into(), None),
+        RowStatus::Pending => (strings.status_pending.into(), None),
+        RowStatus::Probing => (strings.status_probing.into(), None),
     };
     v_flex()
         .px(px(12.))
@@ -2301,7 +2511,7 @@ fn file_row(file: &FileRow, palette: &Palette) -> impl IntoElement {
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child(format!("{dims} · 原始 {original}")),
+                                .child(row_meta_line(locale, &dims, &original)),
                         ),
                 )
                 .child(
@@ -2417,6 +2627,26 @@ fn set_input(input: &Entity<InputState>, value: &str, window: &mut Window, cx: &
     });
 }
 
+fn set_placeholder(
+    input: &Entity<InputState>,
+    placeholder: &str,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let placeholder = placeholder.to_string();
+    input.update(cx, |state, cx| {
+        state.set_placeholder(placeholder, window, cx);
+    });
+}
+
+fn resolve_language(pref: LanguagePreference) -> Locale {
+    #[cfg(test)]
+    if pref == LanguagePreference::System {
+        return Locale::ZhCn;
+    }
+    pref.resolve()
+}
+
 fn valid_dimension_input(value: &str) -> bool {
     value.is_empty()
         || (value.bytes().all(|b| b.is_ascii_digit())
@@ -2481,16 +2711,6 @@ fn percent_decode(input: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "在访达中显示"
-    } else if cfg!(target_os = "windows") {
-        "在资源管理器中显示"
-    } else {
-        "在文件管理器中显示"
-    }
 }
 
 fn reveal_in_file_manager(path: &Path) {
@@ -2582,6 +2802,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn language_switch_persists_and_updates_ui(cx: &mut TestAppContext) {
+        with_app(cx, |app, window, cx| {
+            app.set_language(LanguagePreference::En, window, cx);
+            assert_eq!(app.locale, Locale::En);
+            assert_eq!(
+                load_config_from(&app.config_path).language,
+                LanguagePreference::En
+            );
+            assert_eq!(app.primary_label(), "Compress");
+            assert!(app.summary().0.starts_with("Drop images to start"));
+            assert_eq!(
+                app.subfolder_input.read(cx).presentation().placeholder(),
+                &SharedString::from("Folder name")
+            );
+            assert_eq!(app.config.active().display_name(app.locale), "Default");
+
+            app.set_language(LanguagePreference::ZhCn, window, cx);
+            assert_eq!(app.locale, Locale::ZhCn);
+            assert_eq!(
+                load_config_from(&app.config_path).language,
+                LanguagePreference::ZhCn
+            );
+            assert_eq!(app.primary_label(), "开始压缩");
+            assert!(app.summary().0.starts_with("拖入图片即可开始"));
+            assert_eq!(
+                app.subfolder_input.read(cx).presentation().placeholder(),
+                &SharedString::from("文件夹名称")
+            );
+            assert_eq!(app.config.active().display_name(app.locale), "默认");
+        });
+    }
+
+    #[gpui_kit::test]
     fn file_picker_can_cancel_without_blocking_the_app(cx: &mut TestAppContext) {
         let (_handle, app, _dir) = test_app(cx);
         app.update(cx, |app, cx| app.pick_files(cx));
@@ -2663,7 +2916,7 @@ mod tests {
             app.files.push(row(1, RowStatus::Pending));
             app.apply_event(JobEvent::Finished {
                 id: 1,
-                outcome: ghostpng_core::OptimizeOutcome {
+                outcome: ghostie_core::OptimizeOutcome {
                     output: "out.png".into(),
                     original_size: 100,
                     new_size: 50,
@@ -2777,7 +3030,7 @@ mod tests {
                             window,
                             cx,
                             std::env::temp_dir()
-                                .join(format!("ghostpng-ui-test-{}.json", std::process::id())),
+                                .join(format!("ghostie-ui-test-{}.json", std::process::id())),
                         )
                     })
                 },

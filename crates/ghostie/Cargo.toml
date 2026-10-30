@@ -1,5 +1,5 @@
 [package]
-name = "ghostpng"
+name = "ghostie"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 arboard = "3"
-ghostpng-core = { path = "../ghostpng-core" }
+ghostie-core = { path = "../ghostie-core" }
 gpui-kit = "0.8.1"
 tempfile = "3"
 
@@ -20,7 +20,7 @@ identifier = "com.geekg.ghostie"
 icon = ["assets/icon.icns", "assets/icon.ico", "assets/icons/icon-32.png", "assets/icons/icon-128.png", "assets/icons/icon-256.png", "assets/icons/icon-512.png", "assets/icons/icon-1024.png"]
 version = "0.1.0"
 copyright = "Copyright © 2026 Ghostie contributors. MIT License."
-short_description = "无损 PNG 优化与图片压缩"
+short_description = "幽灵压图 · 无损 PNG 优化与图片压缩"
 category = "public.app-category.photography"
 
 [dev-dependencies]

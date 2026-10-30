@@ -1,8 +1,8 @@
-# Ghostie
+# Ghostie（幽灵压图）
 
 跨平台桌面图片优化工具。窗口用 [gpui-kit](https://github.com/longbridge/gpui-kit)（Zed GPUI 上的组件库）绘制，PNG 的无损优化交给 [oxipng](https://github.com/oxipng/oxipng)。没有 Tauri、Electron 或任何 WebView。
 
-优化管线在独立 crate `ghostpng-core` 里，不依赖界面，以后做移动端可以直接复用。界面 crate 是 `ghostpng`。安装后的应用名是 Ghostie。
+优化管线在独立 crate `ghostie-core` 里，不依赖界面，以后做移动端可以直接复用。界面 crate 是 `ghostie`。安装后的应用名是 Ghostie（中文名「幽灵压图」）。
 
 ## 能做什么
 
@@ -43,7 +43,7 @@ sudo apt install -y gcc g++ pkg-config libfontconfig1-dev libwayland-dev \
 在仓库根目录：
 
 ```bash
-cargo run -p ghostpng
+cargo run -p ghostie
 ```
 
 开发配置里已经把 GPUI 相关 crate 调到 `opt-level = 3`，不然 debug 窗口会非常卡。第一次编译要编 rav1e（AVIF）和 libwebp，会久一些。
@@ -60,11 +60,11 @@ cargo run -p ghostpng
 
 ## 打成 macOS .app
 
-[cargo-bundle](https://github.com/burtonageo/cargo-bundle) 可以打一个 `.app`。图标元数据已经写在 `crates/ghostpng/Cargo.toml` 里，源文件是仓库根目录的 `assets/icon.png`。
+[cargo-bundle](https://github.com/burtonageo/cargo-bundle) 可以打一个 `.app`。图标元数据已经写在 `crates/ghostie/Cargo.toml` 里，源文件是仓库根目录的 `assets/icon.png`。
 
 ```bash
 cargo install cargo-bundle
-cargo bundle -p ghostpng --release
+cargo bundle -p ghostie --release
 ```
 
 产物一般在 `target/release/bundle/osx/Ghostie.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
@@ -75,8 +75,8 @@ Windows 上 `cargo bundle` 打的是安装包所需的目录；Linux 是 `.deb` 
 
 ```bash
 cargo test --workspace
-cargo clippy -p ghostpng-core -p ghostpng --all-targets -- -D warnings
-cargo build -p ghostpng
+cargo clippy -p ghostie-core -p ghostie --all-targets -- -D warnings
+cargo build -p ghostie
 ```
 
 测试覆盖：预设与配置、输出路径、保留原图、PNG 无损像素对比、四种输出编码、异常图片、超大尺寸、同名输出冲突、并发原子写入和取消任务；原生 GPUI 测试覆盖输入焦点、连续导入、完成结果与缩略图竞态、运行时清空保护、统计和剪贴板路径。

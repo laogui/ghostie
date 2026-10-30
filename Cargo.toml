@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ghostpng-core", "crates/ghostpng"]
+members = ["crates/ghostie-core", "crates/ghostie"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,7 +10,7 @@ authors = ["Ghostie contributors"]
 rust-version = "1.92"
 
 # GPUI is painful to use at opt-level 0. Optimize the renderer crates in debug
-# so `cargo run -p ghostpng` is a usable desktop app, not a slideshow.
+# so `cargo run -p ghostie` is a usable desktop app, not a slideshow.
 [profile.dev]
 debug = "limited"
 

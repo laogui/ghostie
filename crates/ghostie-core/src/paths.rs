@@ -176,7 +176,7 @@ fn collect_one(path: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>)
         return;
     }
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        if name.starts_with('.') || name.contains(".ghostpng-tmp") {
+        if name.starts_with('.') || name.contains(".ghostie-tmp") {
             return;
         }
     }
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn collect_scans_folders_and_skips_other_files() {
-        let dir = std::env::temp_dir().join(format!("ghostpng-scan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ghostie-scan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("nested")).unwrap();
         fs::write(dir.join("a.png"), b"png").unwrap();

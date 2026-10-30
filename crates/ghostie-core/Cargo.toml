@@ -1,5 +1,5 @@
 [package]
-name = "ghostpng-core"
+name = "ghostie-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,7 @@ oxipng = { version = "10", features = ["zopfli"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sys-locale = "0.3"
 thiserror = "2"
 tempfile = "3"
 webp = "0.3"
