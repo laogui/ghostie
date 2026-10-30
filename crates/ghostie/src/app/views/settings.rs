@@ -80,7 +80,14 @@ impl GhostApp {
                     .gap(px(8.))
                     .child(self.preset_bar(window, cx, palette))
                     .child(self.level_card(cx, palette, options))
-                    .child(self.save_card(window, cx, palette, options, &sub_example, &suffix_example))
+                    .child(self.save_card(
+                        window,
+                        cx,
+                        palette,
+                        options,
+                        &sub_example,
+                        &suffix_example,
+                    ))
                     .child(self.format_card(cx, palette, options))
                     .child(self.resize_card(palette, options))
                     .child(self.advanced_card(window, cx, palette, options))
@@ -116,52 +123,48 @@ impl GhostApp {
             .justify_center()
             .p(px(24.))
             .child(
-                card(palette)
-                    .w(px(380.))
-                    .p(px(18.))
-                    .shadow_lg()
-                    .child(
-                        v_flex()
-                            .gap(px(12.))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.warn))
-                                    .child(Icon::new(IconName::TriangleAlert).with_size(px(18.)))
-                                    .child(strings.overwrite_confirm_title),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(palette.text))
-                                    .child(strings.overwrite_confirm_body),
-                            )
-                            .child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap(px(8.))
-                                    .pt(px(4.))
-                                    .child(
-                                        Button::new("cancel-overwrite")
-                                            .small()
-                                            .label(strings.overwrite_confirm_cancel)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.cancel_overwrite(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("confirm-overwrite")
-                                            .small()
-                                            .danger()
-                                            .label(strings.overwrite_confirm_accept)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.confirm_overwrite(cx);
-                                            })),
-                                    ),
-                            ),
-                    ),
+                card(palette).w(px(380.)).p(px(18.)).shadow_lg().child(
+                    v_flex()
+                        .gap(px(12.))
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.warn))
+                                .child(Icon::new(IconName::TriangleAlert).with_size(px(18.)))
+                                .child(strings.overwrite_confirm_title),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.text))
+                                .child(strings.overwrite_confirm_body),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .pt(px(4.))
+                                .child(
+                                    Button::new("cancel-overwrite")
+                                        .small()
+                                        .label(strings.overwrite_confirm_cancel)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_overwrite(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("confirm-overwrite")
+                                        .small()
+                                        .danger()
+                                        .label(strings.overwrite_confirm_accept)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_overwrite(cx);
+                                        })),
+                                ),
+                        ),
+                ),
             )
     }
 
@@ -183,17 +186,15 @@ impl GhostApp {
                             h_flex()
                                 .gap(px(6.))
                                 .items_center()
-                                .child(
-                                    div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                                        icon_parameter_label(
-                                            palette,
-                                            AssetIcon::Gauge,
-                                            "info-level",
-                                            strings.compression_level_title,
-                                            strings.compression_level_help,
-                                        ),
+                                .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                                    icon_parameter_label(
+                                        palette,
+                                        AssetIcon::Gauge,
+                                        "info-level",
+                                        strings.compression_level_title,
+                                        strings.compression_level_help,
                                     ),
-                                )
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -244,17 +245,15 @@ impl GhostApp {
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(
-                            div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                                icon_parameter_label(
-                                    palette,
-                                    AssetIcon::FolderOutput,
-                                    "info-save",
-                                    strings.save_into_title,
-                                    strings.save_into_help,
-                                ),
+                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                            icon_parameter_label(
+                                palette,
+                                AssetIcon::FolderOutput,
+                                "info-save",
+                                strings.save_into_title,
+                                strings.save_into_help,
                             ),
-                        )
+                        ))
                         .child(
                             h_flex()
                                 .gap(px(4.))
@@ -370,17 +369,15 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.update_options(cx, |opts| {
-                        opts.save_mode = if custom {
-                            SaveMode::Custom
-                        } else {
-                            SaveMode::Original
-                        };
-                    });
-                }),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_options(cx, |opts| {
+                    opts.save_mode = if custom {
+                        SaveMode::Custom
+                    } else {
+                        SaveMode::Original
+                    };
+                });
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -439,15 +436,15 @@ impl GhostApp {
                 .justify_between()
                 .items_center()
                 .child(
-                    div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                        icon_parameter_label(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child(icon_parameter_label(
                             palette,
                             AssetIcon::FileImage,
                             "info-format",
                             strings.output_format_title,
                             strings.output_format_help,
-                        ),
-                    ),
+                        )),
                 )
                 .child(
                     div()
@@ -500,17 +497,15 @@ impl GhostApp {
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(
-                            div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                                icon_parameter_label(
-                                    palette,
-                                    AssetIcon::Scaling,
-                                    "info-resize",
-                                    strings.resize_title,
-                                    strings.resize_help,
-                                ),
+                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                            icon_parameter_label(
+                                palette,
+                                AssetIcon::Scaling,
+                                "info-resize",
+                                strings.resize_title,
+                                strings.resize_help,
                             ),
-                        )
+                        ))
                         .child(
                             div()
                                 .text_xs()

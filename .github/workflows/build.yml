@@ -39,7 +39,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: windows-x64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         shell: bash
@@ -95,7 +95,7 @@ jobs:
         run: ./scripts/package-windows.ps1 -Target '${{ matrix.target }}'
 
       - name: Upload application packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Ghostie-${{ matrix.artifact }}
           path: dist/*
@@ -111,7 +111,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: Ghostie-*
           merge-multiple: true

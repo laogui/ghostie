@@ -465,9 +465,7 @@ pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, 
                 .and_then(|n| n.to_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if dir.is_empty() { "…" } else { dir });
-            let sub_part = subfolder
-                .map(|s| format!("/{s}"))
-                .unwrap_or_default();
+            let sub_part = subfolder.map(|s| format!("/{s}")).unwrap_or_default();
             let suffix_part = if has_suffix {
                 match locale {
                     Locale::ZhCn => format!("，加 {suffix}"),
@@ -477,7 +475,9 @@ pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, 
                 String::new()
             };
             let text = match locale {
-                Locale::ZhCn => format!("文件夹「{dir_short}{sub_part}」{suffix_part}{format_note}"),
+                Locale::ZhCn => {
+                    format!("文件夹「{dir_short}{sub_part}」{suffix_part}{format_note}")
+                }
                 Locale::En => format!("Folder \"{dir_short}{sub_part}\"{suffix_part}{format_note}"),
             };
             (text, false)

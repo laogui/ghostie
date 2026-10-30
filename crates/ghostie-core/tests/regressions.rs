@@ -176,7 +176,10 @@ fn project_png_fixtures_remain_pixel_identical() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test");
     // `test/` is gitignored local sample material, so a fresh clone has none.
     let Ok(entries) = fs::read_dir(&fixtures) else {
-        eprintln!("skipping: no local test/ fixture directory at {}", fixtures.display());
+        eprintln!(
+            "skipping: no local test/ fixture directory at {}",
+            fixtures.display()
+        );
         return;
     };
     let dir = scratch("project-fixtures");

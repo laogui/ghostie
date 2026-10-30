@@ -138,11 +138,7 @@ impl GhostApp {
                                     .hover(move |style| style.bg(rgb(btn_hover)))
                                     .on_click(cx.listener(|this, _, _, cx| this.on_primary(cx)))
                             })
-                            .child(
-                                Icon::new(primary_icon)
-                                    .small()
-                                    .text_color(rgb(btn_fg)),
-                            )
+                            .child(Icon::new(primary_icon).small().text_color(rgb(btn_fg)))
                             .child(primary_text),
                     ),
             )

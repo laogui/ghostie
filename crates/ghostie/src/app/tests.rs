@@ -196,9 +196,7 @@ fn file_picker_can_cancel_without_blocking_the_app(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn releasing_a_drag_over_the_drop_zone_does_not_open_the_file_picker(
-    cx: &mut TestAppContext,
-) {
+fn releasing_a_drag_over_the_drop_zone_does_not_open_the_file_picker(cx: &mut TestAppContext) {
     let (handle, _app, _dir) = test_app(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -496,4 +494,3 @@ fn preset_tab_edit_renames_directly_and_bottom_buttons_reset_and_delete(cx: &mut
     })
     .unwrap();
 }
-

@@ -391,8 +391,7 @@ impl GhostApp {
                 ThemeMode::Dark
             } else {
                 ThemeMode::Light
-            }
-            ,
+            },
             Some(window),
             cx,
         );

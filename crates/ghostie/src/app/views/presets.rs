@@ -95,13 +95,9 @@ impl GhostApp {
                                                 palette.text
                                             }))
                                             .child(label)
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.select_preset_by_id(
-                                                        &id_string, window, cx,
-                                                    );
-                                                }),
-                                            ),
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.select_preset_by_id(&id_string, window, cx);
+                                            })),
                                     )
                                 }))
                                 .when(is_custom_preset, |el| {
@@ -243,13 +239,11 @@ impl GhostApp {
                                             .when(editing, |el| {
                                                 el.w(px(96.)).child(Input::new(&self.rename_input))
                                             })
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    if this.renaming_id.is_none() {
-                                                        this.select_preset(index, window, cx);
-                                                    }
-                                                }),
-                                            ),
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.renaming_id.is_none() {
+                                                    this.select_preset(index, window, cx);
+                                                }
+                                            })),
                                     )
                                     .when(show_edit_btn, |el| {
                                         let id_btn = id.clone();
@@ -306,9 +300,8 @@ impl GhostApp {
         let id_reset = active.id.clone();
         let id_del = active.id.clone();
         let builtin = active.builtin;
-        let can_reset = Preset::reference_options_for_id(&active.id)
-            .unwrap_or_default()
-            != active.options;
+        let can_reset =
+            Preset::reference_options_for_id(&active.id).unwrap_or_default() != active.options;
 
         h_flex()
             .justify_end()

@@ -28,13 +28,11 @@ impl GhostApp {
             .py(px(10.))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(palette.accent)))
-            .on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.settings_open = true;
-                    this.menu = None;
-                    cx.notify();
-                }),
-            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_open = true;
+                this.menu = None;
+                cx.notify();
+            }))
             .child(
                 h_flex()
                     .justify_between()

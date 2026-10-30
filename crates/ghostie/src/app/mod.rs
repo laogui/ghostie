@@ -81,29 +81,27 @@ const PASTE_HINT: &str = if cfg!(target_os = "macos") {
 };
 
 pub fn run() {
-    gpui_kit::application()
-        .with_assets(AppAssets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            cx.bind_keys([
-                KeyBinding::new("cmd-v", PasteClipboard, Some("ghostie")),
-                KeyBinding::new("ctrl-v", PasteClipboard, Some("ghostie")),
-                KeyBinding::new("cmd-enter", StartOrPrimary, Some("ghostie")),
-                KeyBinding::new("ctrl-enter", StartOrPrimary, Some("ghostie")),
-                KeyBinding::new("escape", CloseSheet, Some("ghostie")),
-            ]);
+    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("cmd-v", PasteClipboard, Some("ghostie")),
+            KeyBinding::new("ctrl-v", PasteClipboard, Some("ghostie")),
+            KeyBinding::new("cmd-enter", StartOrPrimary, Some("ghostie")),
+            KeyBinding::new("ctrl-enter", StartOrPrimary, Some("ghostie")),
+            KeyBinding::new("escape", CloseSheet, Some("ghostie")),
+        ]);
 
-            let bounds = Bounds::centered(None, size(px(580.), px(660.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            };
+        let bounds = Bounds::centered(None, size(px(580.), px(660.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| GhostApp::new(window, cx))
-            })
-            .expect("无法打开窗口");
-        });
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| GhostApp::new(window, cx))
+        })
+        .expect("无法打开窗口");
+    });
 }
 
 enum RowStatus {

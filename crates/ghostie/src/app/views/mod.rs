@@ -136,23 +136,23 @@ impl GhostApp {
                         .shadow_md()
                         .flex()
                         .flex_col()
-                        .children(items.into_iter().enumerate().map(|(index, (label, on, pick))| {
-                            div()
-                                .id(SharedString::from(format!("menu-item-{index}")))
-                                .px(px(8.))
-                                .py(px(5.))
-                                .rounded(px(6.))
-                                .text_sm()
-                                .cursor_pointer()
-                                .bg(rgb(if on {
-                                    palette.accent_soft
-                                } else {
-                                    palette.card
-                                }))
-                                .hover(|style| style.bg(rgb(palette.accent_soft)))
-                                .child(label)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                        .children(items.into_iter().enumerate().map(
+                            |(index, (label, on, pick))| {
+                                div()
+                                    .id(SharedString::from(format!("menu-item-{index}")))
+                                    .px(px(8.))
+                                    .py(px(5.))
+                                    .rounded(px(6.))
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .bg(rgb(if on {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.card
+                                    }))
+                                    .hover(|style| style.bg(rgb(palette.accent_soft)))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.menu = None;
                                         match pick {
                                             MenuPick::Format(format) => {
@@ -166,9 +166,9 @@ impl GhostApp {
                                                 });
                                             }
                                         }
-                                    }),
-                                )
-                        })),
+                                    }))
+                            },
+                        )),
                 )
                 .with_priority(35),
             )

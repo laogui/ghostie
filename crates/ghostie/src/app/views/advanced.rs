@@ -41,12 +41,10 @@ impl GhostApp {
                                 .justify_between()
                                 .items_center()
                                 .cursor_pointer()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.advanced_expanded = !this.advanced_expanded;
-                                        cx.notify();
-                                    }),
-                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.advanced_expanded = !this.advanced_expanded;
+                                    cx.notify();
+                                }))
                                 .child(
                                     h_flex()
                                         .gap(px(6.))
@@ -59,72 +57,63 @@ impl GhostApp {
                                         )
                                         .child(strings.advanced_title),
                                 )
-                                .child(
-                                    Icon::new(chevron)
-                                        .small()
-                                        .text_color(rgb(palette.muted)),
-                                ),
+                                .child(Icon::new(chevron).small().text_color(rgb(palette.muted))),
                         )
                         .when(expanded, |el| {
-                            el.child(
-                                div()
-                                    .h(px(1.))
-                                    .w_full()
-                                    .bg(rgb(palette.row_line)),
-                            )
-                            .child(self.labeled_row(
-                                palette,
-                                AssetIcon::ShieldCheck,
-                                strings.strip_title,
-                                "info-strip",
-                                strings.strip_help,
-                                self.strip_switch(cx, palette, options),
-                            ))
-                            .child(self.labeled_row(
-                                palette,
-                                AssetIcon::Loader,
-                                strings.interlace_title,
-                                "info-interlace",
-                                strings.interlace_help,
-                                self.interlace_switch(cx, palette, options),
-                            ))
-                            .child(self.toggle_row(
-                                "zopfli",
-                                AssetIcon::Zap,
-                                true,
-                                options.zopfli,
-                                palette,
-                                cx,
-                                |opts, on| opts.zopfli = on,
-                            ))
-                            .child(self.toggle_row(
-                                "alpha",
-                                AssetIcon::Layers,
-                                false,
-                                options.optimize_alpha,
-                                palette,
-                                cx,
-                                |opts, on| opts.optimize_alpha = on,
-                            ))
-                            .child(self.toggle_row(
-                                "mtime",
-                                AssetIcon::Clock,
-                                false,
-                                options.preserve_timestamps,
-                                palette,
-                                cx,
-                                |opts, on| opts.preserve_timestamps = on,
-                            ))
-                            .child(self.toggle_row(
-                                "keep",
-                                AssetIcon::Undo2,
-                                false,
-                                options.keep_original_if_bigger,
-                                palette,
-                                cx,
-                                |opts, on| opts.keep_original_if_bigger = on,
-                            ))
-                            .child(self.threads_row(cx, palette, options))
+                            el.child(div().h(px(1.)).w_full().bg(rgb(palette.row_line)))
+                                .child(self.labeled_row(
+                                    palette,
+                                    AssetIcon::ShieldCheck,
+                                    strings.strip_title,
+                                    "info-strip",
+                                    strings.strip_help,
+                                    self.strip_switch(cx, palette, options),
+                                ))
+                                .child(self.labeled_row(
+                                    palette,
+                                    AssetIcon::Loader,
+                                    strings.interlace_title,
+                                    "info-interlace",
+                                    strings.interlace_help,
+                                    self.interlace_switch(cx, palette, options),
+                                ))
+                                .child(self.toggle_row(
+                                    "zopfli",
+                                    AssetIcon::Zap,
+                                    true,
+                                    options.zopfli,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.zopfli = on,
+                                ))
+                                .child(self.toggle_row(
+                                    "alpha",
+                                    AssetIcon::Layers,
+                                    false,
+                                    options.optimize_alpha,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.optimize_alpha = on,
+                                ))
+                                .child(self.toggle_row(
+                                    "mtime",
+                                    AssetIcon::Clock,
+                                    false,
+                                    options.preserve_timestamps,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.preserve_timestamps = on,
+                                ))
+                                .child(self.toggle_row(
+                                    "keep",
+                                    AssetIcon::Undo2,
+                                    false,
+                                    options.keep_original_if_bigger,
+                                    palette,
+                                    cx,
+                                    |opts, on| opts.keep_original_if_bigger = on,
+                                ))
+                                .child(self.threads_row(cx, palette, options))
                         }),
                 ),
             )
@@ -144,22 +133,28 @@ impl GhostApp {
             .bg(rgb(palette.track))
             .rounded(px(8.))
             .p(px(2.))
-            .children(StripMode::all().iter().copied().enumerate().map(|(index, mode)| {
-                let on = options.strip == mode;
-                div()
-                    .id(SharedString::from(format!("strip-{index}")))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .text_xs()
-                    .cursor_pointer()
-                    .bg(rgb(if on { palette.accent } else { palette.track }))
-                    .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
-                    .child(mode.label_in(locale))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_options(cx, |opts| opts.strip = mode);
-                    }))
-            }))
+            .children(
+                StripMode::all()
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, mode)| {
+                        let on = options.strip == mode;
+                        div()
+                            .id(SharedString::from(format!("strip-{index}")))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_xs()
+                            .cursor_pointer()
+                            .bg(rgb(if on { palette.accent } else { palette.track }))
+                            .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
+                            .child(mode.label_in(locale))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_options(cx, |opts| opts.strip = mode);
+                            }))
+                    }),
+            )
     }
 
     pub(super) fn interlace_switch(

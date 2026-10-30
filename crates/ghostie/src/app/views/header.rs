@@ -179,11 +179,9 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.set_theme(pref.clone(), window, cx);
-                }),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_theme(pref.clone(), window, cx);
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -208,10 +206,8 @@ impl GhostApp {
             .bg(rgb(if on { palette.accent } else { palette.track }))
             .text_color(rgb(if on { 0xFFFFFF } else { palette.text }))
             .child(label)
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.set_language(pref, window, cx);
-                }),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_language(pref, window, cx);
+            }))
     }
 }

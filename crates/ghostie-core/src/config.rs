@@ -130,7 +130,10 @@ mod tests {
             .presets
             .iter()
             .any(|p| p.name == "最小体积" && !p.builtin));
-        assert!(back.presets.iter().any(|p| p.name == "网页用" && !p.builtin));
+        assert!(back
+            .presets
+            .iter()
+            .any(|p| p.name == "网页用" && !p.builtin));
         assert_eq!(back.active().options.compression_level, 2);
         assert!(back.active().options.add_suffix);
         assert_eq!(back.active().options.suffix, "-min");
