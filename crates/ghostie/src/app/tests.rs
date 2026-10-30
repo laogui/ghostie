@@ -15,6 +15,11 @@ use crate::app::state::valid_dimension_input;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::TestAppContext;
 
+#[cfg(target_os = "macos")]
+const SELECT_ALL: &str = "cmd-a";
+#[cfg(not(target_os = "macos"))]
+const SELECT_ALL: &str = "ctrl-a";
+
 fn test_app(
     cx: &mut TestAppContext,
 ) -> (
@@ -222,7 +227,7 @@ fn new_preset_name_is_committed_to_disk(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click("open-settings", cx);
         window.click("add-preset", cx);
-        window.press("cmd-a", cx);
+        window.press(SELECT_ALL, cx);
         window.input("回归测试", cx);
         window.press("enter", cx);
     })
@@ -391,7 +396,7 @@ fn preset_tab_edit_renames_directly_and_bottom_buttons_reset_and_delete(cx: &mut
         window.click("open-settings", cx);
         // Clicking the pencil icon on the active tab starts editing its title directly.
         window.click("edit-default", cx);
-        window.press("cmd-a", cx);
+        window.press(SELECT_ALL, cx);
         window.input("日常压图", cx);
         window.press("enter", cx);
     })

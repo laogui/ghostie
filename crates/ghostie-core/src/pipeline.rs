@@ -731,8 +731,37 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
         .tempfile_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(dest).map_err(|err| Error::Io(err.error))?;
-    Ok(())
+    persist_temp(tmp, dest)
+}
+
+/// Windows replaces `dest` with `MoveFileExW`, which fails with
+/// `PermissionDenied` while another writer (or antivirus / indexer) still
+/// holds the destination. Retrying keeps the replace atomic; POSIX rename
+/// replaces unconditionally, so it stays on the single-attempt path.
+fn persist_temp(tmp: tempfile::NamedTempFile, dest: &Path) -> Result<(), Error> {
+    #[cfg(windows)]
+    {
+        use std::io::ErrorKind;
+        use std::time::Duration;
+
+        let mut tmp = tmp;
+        for attempt in 0..20 {
+            match tmp.persist(dest) {
+                Ok(_) => return Ok(()),
+                Err(err) if err.error.kind() == ErrorKind::PermissionDenied && attempt < 19 => {
+                    tmp = err.file;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(Error::Io(err.error)),
+            }
+        }
+        unreachable!("persist retries either succeed or return the error")
+    }
+    #[cfg(not(windows))]
+    {
+        tmp.persist(dest).map_err(|err| Error::Io(err.error))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

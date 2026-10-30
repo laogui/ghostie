@@ -173,12 +173,17 @@ fn supported_encoders_produce_requested_format_and_size() {
 
 #[test]
 fn project_png_fixtures_remain_pixel_identical() {
-    let dir = scratch("project-fixtures");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test");
+    // `test/` is gitignored local sample material, so a fresh clone has none.
+    let Ok(entries) = fs::read_dir(&fixtures) else {
+        eprintln!("skipping: no local test/ fixture directory at {}", fixtures.display());
+        return;
+    };
+    let dir = scratch("project-fixtures");
     let mut count = 0;
     let mut before_bytes = 0;
     let mut after_bytes = 0;
-    for entry in fs::read_dir(fixtures).unwrap() {
+    for entry in entries {
         let input = entry.unwrap().path();
         if input.extension().and_then(|e| e.to_str()) != Some("png") {
             continue;
