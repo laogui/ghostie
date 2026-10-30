@@ -1,0 +1,145 @@
+name: Build desktop apps
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            os: macos-15
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+          - name: macOS (Intel)
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+          - name: Windows (x64)
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup override set stable
+          rustup target add '${{ matrix.target }}'
+
+      - name: Configure macOS deployment target
+        if: runner.os == 'macOS'
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
+
+      - name: Configure Windows runtime
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check release version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          metadata = json.loads(subprocess.check_output([
+              'cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'
+          ]))
+          version = next(p['version'] for p in metadata['packages'] if p['name'] == 'ghostie')
+          if os.environ['GITHUB_REF_TYPE'] == 'tag':
+              assert os.environ['GITHUB_REF_NAME'] == f'v{version}', 'Tag must match Cargo.toml version'
+          print(f'Building Ghostie {version}')
+          PY
+
+      - name: Run tests
+        run: cargo test --workspace --release --locked --target ${{ matrix.target }}
+
+      - name: Build application
+        run: cargo build -p ghostie --release --locked --target ${{ matrix.target }}
+
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        run: bash scripts/package-macos.sh '${{ matrix.target }}'
+
+      - name: Package Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Target '${{ matrix.target }}'
+
+      - name: Upload application packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghostie-${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Ghostie-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          cd dist
+          sha256sum Ghostie-* > SHA256SUMS.txt
+          cat > release-notes.md <<'EOF'
+          ## Downloads
+          - Apple Silicon Mac: `Ghostie-macos-arm64.dmg`
+          - Intel Mac: `Ghostie-macos-x64.dmg`
+          - Windows x64 installer: `Ghostie-windows-x64-setup.exe`
+          - Windows x64 portable: `Ghostie-windows-x64-portable.zip`
+
+          macOS packages use ad-hoc signing and are not notarized by Apple. Windows packages are not code-signed. Your system may show a security warning on first launch.
+          EOF
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            prerelease=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then prerelease+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" --verify-tag --target "$RELEASE_COMMIT" \
+              --title "Ghostie $RELEASE_TAG" --notes-file release-notes.md "${prerelease[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" Ghostie-* SHA256SUMS.txt --clobber

@@ -58,26 +58,60 @@ cargo run -p ghostie
 
 删掉这个文件会恢复出厂的三个预设。
 
-## 打成 macOS .app
+## GitHub 自动构建与下载
 
-[cargo-bundle](https://github.com/burtonageo/cargo-bundle) 可以打一个 `.app`。图标元数据已经写在 `crates/ghostie/Cargo.toml` 里，源文件是仓库根目录的 `assets/icon.png`。
+仓库的 [Build desktop apps](https://github.com/laogui/ghostie/actions/workflows/build.yml) 工作流会在推送任意分支、提交 Pull Request 或手动点击 **Run workflow** 时运行。每个平台先执行 Rust 格式检查和工作区测试，再编译、打包。首次编译 GPUI、AVIF 和 libwebp 较慢，后续构建会复用 Rust 缓存。
+
+构建完成后，在对应 Actions 运行页面底部的 **Artifacts** 下载，保留 14 天：
+
+| 平台 | Artifact | 内含文件 |
+| --- | --- | --- |
+| Apple 芯片 Mac | `Ghostie-macos-arm64` | `Ghostie-macos-arm64.dmg` |
+| Intel Mac | `Ghostie-macos-x64` | `Ghostie-macos-x64.dmg` |
+| Windows x64 | `Ghostie-windows-x64` | `Ghostie-windows-x64-setup.exe`、`Ghostie-windows-x64-portable.zip` |
+
+macOS 打开 DMG 后，将 Ghostie 拖到 Applications。Windows 安装版安装到当前用户目录，无需管理员权限；便携版解压后运行 `Ghostie.exe`。Windows release 版隐藏控制台窗口，并静态链接 MSVC 运行库。
+
+### 发布正式版本
+
+先更新根目录 `Cargo.toml` 的 `[workspace.package].version`（以及本地 cargo-bundle 使用的 `crates/ghostie/Cargo.toml` 中 bundle 版本），提交代码，再推送同版本的 `v` 标签，例如：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+标签必须与 workspace 版本一致。三个构建都成功后，工作流自动创建 [GitHub Release](https://github.com/laogui/ghostie/releases)，附上全部四个下载包和 `SHA256SUMS.txt`。形如 `v0.2.0-beta.1` 的标签会标记为预发布。重跑同一标签会更新对应附件。普通代码推送只生成 Actions 下载包，不创建 Release。
+
+**当前 CI 无需配置 Secrets。** macOS 包使用 ad-hoc 临时签名，未做 Apple 公证；Windows 包未做代码签名。下载后系统可能提示未知开发者或 SmartScreen 警告。面向公众无提示分发前，需要另行接入 Developer ID 签名、公证以及 Windows 代码签名。当前 GitHub 仓库为私有仓库，Actions 和 Release 下载也需要仓库访问权限。
+
+### 本地打包
+
+CI 使用独立脚本打包已经编译好的程序，不依赖 `cargo-bundle`：
+
+```bash
+# Apple Silicon；Intel Mac 将 target 换为 x86_64-apple-darwin
+cargo build -p ghostie --release --locked --target aarch64-apple-darwin
+bash scripts/package-macos.sh aarch64-apple-darwin
+```
+
+```powershell
+# Windows，需要 MSVC、Windows SDK、CMake 和 Inno Setup 6
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build -p ghostie --release --locked --target x86_64-pc-windows-msvc
+./scripts/package-windows.ps1
+```
+
+产物写入 `dist/`。图标源文件是 `assets/icon.png`；macOS 使用 `assets/icon.icns`，Windows 使用 `assets/icon.ico`。
+
+已有的本地 Developer ID 签名流程仍可用：
 
 ```bash
 cargo install cargo-bundle
-cargo bundle -p ghostie --release
-```
-
-给别人安装的 release 包用本仓库 `.env` 里的 Developer ID 签名。脚本打出 `.app` 后再做 `.dmg`，这样磁盘映像里是签过名的应用。
-
-```bash
 ./scripts/bundle-macos.sh
 ```
 
-`.env` 按 `.env.example` 填写：`APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`，以及公证用的 `APPLE_API_ISSUER`、`APPLE_API_KEY`、`APPLE_API_KEY_PATH`。`.p8` 放在 `signing/`，这个目录和 `.env` 都不进 git。产物在 `target/release/bundle/osx/Ghostie.app` 和 `target/release/bundle/dmg/Ghostie.dmg`。这一步做签名，不做公证。
-
-未签名产物一般在 `target/release/bundle/osx/Ghostie.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
-
-Windows 上 `cargo bundle` 打的是安装包所需的目录；Linux 是 `.deb` 一类的包，取决于 cargo-bundle 的版本。三个平台的窗口代码是同一套，GPU 后端分别是 Metal、Vulkan 和 DirectX/Vulkan（由 GPUI 选择）。
+该脚本从本地 `.env` 读取 `APPLE_SIGNING_IDENTITY`，先生成 `.app`，再签名并打成 `.dmg`；不做公证。配置模板见 `.env.example`。`.env` 和 `signing/` 不进入 git。产物位于 `target/release/bundle/osx/Ghostie.app` 和 `target/release/bundle/dmg/Ghostie.dmg`。
 
 ## 测试
 
