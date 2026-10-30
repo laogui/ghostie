@@ -67,7 +67,15 @@ cargo install cargo-bundle
 cargo bundle -p ghostie --release
 ```
 
-产物一般在 `target/release/bundle/osx/Ghostie.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
+给别人安装的 release 包用本仓库 `.env` 里的 Developer ID 签名。脚本打出 `.app` 后再做 `.dmg`，这样磁盘映像里是签过名的应用。
+
+```bash
+./scripts/bundle-macos.sh
+```
+
+`.env` 按 `.env.example` 填写：`APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`，以及公证用的 `APPLE_API_ISSUER`、`APPLE_API_KEY`、`APPLE_API_KEY_PATH`。`.p8` 放在 `signing/`，这个目录和 `.env` 都不进 git。产物在 `target/release/bundle/osx/Ghostie.app` 和 `target/release/bundle/dmg/Ghostie.dmg`。这一步做签名，不做公证。
+
+未签名产物一般在 `target/release/bundle/osx/Ghostie.app`。项目使用紫色幽灵怀抱捆绑图片的图标，原图保存在 `assets/icon.png`。打包配置已包含 macOS 的 `assets/icon.icns`、Windows 的 `assets/icon.ico`，以及 `assets/icons/` 下的各尺寸 PNG。ICO 包含 16、24、32、48、64、128、256 像素版本；PNG 另外提供 512 和 1024 像素版本。
 
 Windows 上 `cargo bundle` 打的是安装包所需的目录；Linux 是 `.deb` 一类的包，取决于 cargo-bundle 的版本。三个平台的窗口代码是同一套，GPU 后端分别是 Metal、Vulkan 和 DirectX/Vulkan（由 GPUI 选择）。
 
