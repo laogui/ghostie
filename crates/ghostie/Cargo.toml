@@ -23,5 +23,8 @@ copyright = "Copyright © 2026 Ghostie contributors. MIT License."
 short_description = "幽灵压图 · 无损 PNG 优化与图片压缩"
 category = "public.app-category.photography"
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 gpui-kit = { version = "0.8.1", features = ["test-support"] }
