@@ -1,0 +1,24 @@
+[package]
+name = "ghostpng-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Image optimization pipeline for ghostpng, with no UI dependencies"
+publish = false
+
+[dependencies]
+dirs = "6"
+fast_image_resize = "5"
+filetime = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "avif"] }
+oxipng = { version = "10", features = ["zopfli"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+webp = "0.3"
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,27 @@
+[package]
+name = "ghostpng"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Cross-platform desktop image optimizer"
+publish = false
+
+[dependencies]
+arboard = "3"
+ghostpng-core = { path = "../ghostpng-core" }
+gpui-kit = "0.8.1"
+tempfile = "3"
+
+[package.metadata.bundle]
+name = "GhostPNG"
+identifier = "com.geekg.ghostpng"
+icon = ["../../assets/icon.png"]
+version = "0.1.0"
+copyright = "Copyright © 2026 ghostpng contributors. MIT License."
+short_description = "无损 PNG 优化与图片压缩"
+category = "public.app-category.photography"
+
+[dev-dependencies]
+gpui-kit = { version = "0.8.1", features = ["test-support"] }

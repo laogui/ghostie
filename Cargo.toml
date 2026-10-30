@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/ghostpng-core", "crates/ghostpng"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["ghostpng contributors"]
+rust-version = "1.92"
+
+# GPUI is painful to use at opt-level 0. Optimize the renderer crates in debug
+# so `cargo run -p ghostpng` is a usable desktop app, not a slideshow.
+[profile.dev]
+debug = "limited"
+
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+oxipng = { opt-level = 2 }
+rav1e = { opt-level = 2 }
+libwebp-sys = { opt-level = 2 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
