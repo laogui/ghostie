@@ -1,0 +1,57 @@
+name: Bug 报告 / Bug report
+description: 报告崩溃、压缩结果异常或其他问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！提交前请先搜索是否已有相同的 Issue。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望的结果是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 选择预设 …
+        2. 导入图片 …
+        3. 点击「开始压缩」…
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ghostie 版本
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - macOS（Apple 芯片）
+        - macOS（Intel）
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系统版本
+      placeholder: macOS 15.1 / Windows 11 23H2 / Ubuntu 24.04
+  - type: textarea
+    id: settings
+    attributes:
+      label: 相关设置
+      description: 使用的预设、输出格式、缩放等。可以直接粘贴 config.json 中对应预设的内容。
+  - type: textarea
+    id: sample
+    attributes:
+      label: 样例图片 / 截图
+      description: 如果问题和某张图片有关，请拖到这里上传（可以先打包成 zip）。

@@ -44,7 +44,7 @@ jobs:
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup override set stable
           rustup target add '${{ matrix.target }}'
 
@@ -64,6 +64,9 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --release --locked --target ${{ matrix.target }} -- -D warnings
 
       - name: Check release version
         shell: bash

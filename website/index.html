@@ -250,28 +250,25 @@
     <h1>拖进来，<span class="dim">就变小。</span></h1>
     <p class="lead">Ghostie 是一款安静的桌面图片压缩工具。把图片丢进窗口，它在你的电脑上完成优化，不上传、不打扰。</p>
 
-    <!--
-      TODO: 下载链接先预留。发布后把 href 换成真实地址，例如
-      https://github.com/laogui/ghostie/releases/latest/download/Ghostie.dmg
-    -->
+    <!-- 下载链接由底部脚本中的 DOWNLOADS 统一设置 -->
     <div class="downloads">
       <a class="btn primary" data-os="mac" href="#" aria-label="下载 macOS 版">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75s1.79.75 3.01.72c1.24-.02 2.03-1.13 2.79-2.24.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.72zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></svg>
-        <span>下载 macOS 版<small>Apple 芯片 / Intel</small></span>
+        <span>下载 macOS 版<small>Apple 芯片</small></span>
       </a>
       <a class="btn" data-os="win" href="#" aria-label="下载 Windows 版">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.1l7.4-1v7.2H3V5.1zm0 13.8l7.4 1v-7.1H3v6.1zm8.2 1.1L21 21.3v-8.5h-9.8V20zm0-15.9v7.2H21V2.7l-9.8 1.4z"/></svg>
         <span>下载 Windows 版<small>Windows 10 / 11</small></span>
       </a>
     </div>
-    <p class="meta">v0.1.0 · 完全免费 · <a href="https://github.com/laogui/ghostie" target="_blank" rel="noopener">查看源代码</a></p>
+    <p class="meta">v0.1.0 · 完全免费 · <a href="https://github.com/laogui/ghostie/releases/latest" target="_blank" rel="noopener">Intel Mac / 便携版</a> · <a href="https://github.com/laogui/ghostie" target="_blank" rel="noopener">查看源代码</a></p>
   </header>
 
   <div class="stage wrap reveal">
     <div class="window" aria-hidden="true">
       <div class="titlebar">
         <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-        <div class="tabs"><span class="tab on">默认</span><span class="tab">网页</span><span class="tab">极限压缩</span></div>
+        <div class="tabs"><span class="tab on">均衡</span><span class="tab">极限压缩</span><span class="tab">网页优化</span></div>
       </div>
       <div class="rows">
         <div class="row">
@@ -311,9 +308,9 @@
         <p class="sub">不用记命令行参数，也不用把图片传到陌生网站。</p>
       </div>
       <div class="steps reveal">
-        <div class="step"><h3>拖入图片</h3><p>拖文件或整个文件夹进窗口，也可以直接 ⌘V / Ctrl+V 粘贴。</p></div>
-        <div class="step"><h3>自动压缩</h3><p>按当前预设立即开始，多核并行，每张图的进度一目了然。</p></div>
-        <div class="step"><h3>拿走结果</h3><p>默认另存为 <code>-min</code> 文件，原图不动。一键在访达或资源管理器中显示。</p></div>
+        <div class="step"><h3>拖入图片</h3><p>拖入文件或整个文件夹，也可直接按 ⌘V / Ctrl+V 粘贴剪贴板图片。</p></div>
+        <div class="step"><h3>一键压缩</h3><p>选择预设后点击开始，多核并行处理，每张图的体积变化一目了然。</p></div>
+        <div class="step"><h3>查看结果</h3><p>默认另存为 <code>-min</code> 新文件，保护原图不被修改，一键在访达或资源管理器中定位。</p></div>
       </div>
     </div>
   </section>
@@ -327,33 +324,33 @@
       <div class="features reveal">
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
-          <h3>PNG 无损优化</h3>
-          <p>基于 oxipng，像素一个不变，只把多余的字节拿掉。</p>
+          <h3>PNG 无损压缩</h3>
+          <p>基于 oxipng 引擎，支持多级滤波策略、Zopfli 深度压缩、Alpha 透明通道优化与元数据移除，画质毫发无损。</p>
         </div>
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
           <h3>完全本地处理</h3>
-          <p>图片不离开你的电脑。离线可用，不要账号，不收集数据。</p>
+          <p>所有处理均在本机离线完成，图片绝不上传服务器，无需注册账号，不收集任何隐私数据。</p>
         </div>
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></svg>
-          <h3>预设，一点即换</h3>
-          <p>内置「默认」「网页」「极限压缩」，也可以复制一份调成自己的习惯。</p>
+          <h3>多场景预设</h3>
+          <p>内置「均衡」「极限压缩」「网页优化」预设一键切换，也可按工作流保存多套自定义预设。</p>
         </div>
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11M4 17h7"/><path d="M15 3l4 4-4 4"/><path d="M11 13l4 4-4 4"/></svg>
-          <h3>转换与缩放</h3>
-          <p>输出 WebP、AVIF、JPEG，按像素缩放并保持比例，网页素材一步到位。</p>
+          <h3>格式转换与尺寸调整</h3>
+          <p>支持导出 WebP、AVIF、JPEG 并独立控制编码画质，支持等比缩放与仅缩小保护，网页素材一步到位。</p>
         </div>
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 0114-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 01-14 5.3L4 15"/><path d="M4 20v-5h5"/></svg>
-          <h3>不怕出错</h3>
-          <p>先写临时文件再替换，失败不会损坏原图；变大了就保留原图。</p>
+          <h3>文件安全保护</h3>
+          <p>采用同目录临时文件原子写入，异常中断绝不损坏原图；体积未能减小时自动保留原文件。</p>
         </div>
         <div class="feat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
           <h3>原生且轻快</h3>
-          <p>Rust 编写，GPU 渲染界面。没有 Electron，没有 WebView，启动即用。</p>
+          <p>纯 Rust 编写，GPU 硬件加速渲染界面。告别臃肿的 Electron 与 WebView，即开即用。</p>
         </div>
       </div>
       <div class="formats reveal">
@@ -372,18 +369,17 @@
         <div><b>MIT</b><small>开源许可</small></div>
         <div><b>0</b><small>次上传</small></div>
       </div>
-      <!-- TODO: 下载链接先预留，与顶部按钮保持一致 -->
       <div class="downloads">
         <a class="btn primary" data-os="mac" href="#">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75s1.79.75 3.01.72c1.24-.02 2.03-1.13 2.79-2.24.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.72zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></svg>
-          <span>下载 macOS 版<small>Apple 芯片 / Intel</small></span>
+          <span>下载 macOS 版<small>Apple 芯片</small></span>
         </a>
         <a class="btn" data-os="win" href="#">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.1l7.4-1v7.2H3V5.1zm0 13.8l7.4 1v-7.1H3v6.1zm8.2 1.1L21 21.3v-8.5h-9.8V20zm0-15.9v7.2H21V2.7l-9.8 1.4z"/></svg>
           <span>下载 Windows 版<small>Windows 10 / 11</small></span>
         </a>
       </div>
-      <p class="meta"><a href="https://github.com/laogui/ghostie" target="_blank" rel="noopener">在 GitHub 上 Star ⭐</a> · <a href="https://github.com/laogui/ghostie/issues" target="_blank" rel="noopener">反馈问题</a></p>
+      <p class="meta"><a href="https://github.com/laogui/ghostie" target="_blank" rel="noopener">在 GitHub 上 Star ⭐</a> · <a href="https://github.com/laogui/ghostie/releases/latest" target="_blank" rel="noopener">所有版本</a> · <a href="https://github.com/laogui/ghostie/issues" target="_blank" rel="noopener">反馈问题</a></p>
     </div>
   </section>
 
@@ -395,10 +391,11 @@
   </footer>
 
   <script>
-    // 下载链接（预留）：发布后填入真实地址即可，所有按钮会自动同步
+    // 下载链接：指向最新 Release 的固定文件名（与 .github/workflows/build.yml 的产物一致），所有按钮会自动同步
+    const RELEASE = 'https://github.com/laogui/ghostie/releases/latest/download/';
     const DOWNLOADS = {
-      mac: '#', // e.g. https://github.com/laogui/ghostie/releases/latest/download/Ghostie.dmg
-      win: '#', // e.g. https://github.com/laogui/ghostie/releases/latest/download/Ghostie-setup.exe
+      mac: RELEASE + 'Ghostie-macos-arm64.dmg',
+      win: RELEASE + 'Ghostie-windows-x64-setup.exe',
     };
 
     document.querySelectorAll('[data-os]').forEach(a => {

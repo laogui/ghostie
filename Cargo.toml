@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["Ghostie contributors"]
+repository = "https://github.com/laogui/ghostie"
+homepage = "https://github.com/laogui/ghostie"
 rust-version = "1.92"
 
 # GPUI is painful to use at opt-level 0. Optimize the renderer crates in debug

@@ -387,8 +387,8 @@ pub fn run_batch(
                 id,
                 message: current_locale()
                     .pick(
-                        "与其他图片保存后的文件名重名，为防覆盖已跳过。请勾选「文件名加后缀」或更换保存文件夹",
-                        "Another image in this batch would save to the same filename. Enable \"Add filename suffix\" or change the save folder",
+                        "批处理中存在输出文件名冲突，为防互相覆盖已跳过。请启用「添加文件名后缀」或更换输出目录",
+                        "Output filename collides with another file in this batch and was skipped. Enable \"Add filename suffix\" or choose a different output folder",
                     )
                     .into(),
             });
@@ -659,8 +659,8 @@ fn produce_bytes(
         return Err(Error::Message(
             current_locale()
                 .pick(
-                    "暂不支持对 AVIF 图片缩放或转换格式（支持将其他图片导出为 AVIF）。如需原样复制，请将输出格式设为「保持原格式」并把宽高设为 0。",
-                    "Resizing or converting existing AVIF images is not supported yet (exporting other images to AVIF works). Choose \"Keep Original\" format and 0×0 size to copy as-is.",
+                    "当前版本暂不支持解码 AVIF 原图进行缩放或格式转换（支持将其他格式导出为 AVIF）。如需原样复制，请设为「保持原格式」且宽高填 0。",
+                    "Decoding AVIF inputs for resizing or format conversion is not supported (exporting other formats to AVIF is supported). Choose \"Keep Original\" format with 0×0 dimensions to copy as-is.",
                 )
                 .into(),
         ));
@@ -820,10 +820,10 @@ fn encode_format(
             let label = format.label();
             Err(Error::Message(match current_locale() {
                 Locale::ZhCn => {
-                    format!("不支持将图片重新保存为 {label} 格式，请在「输出格式」中选择 PNG、WebP、AVIF 或 JPEG。")
+                    format!("暂不支持重新编码为 {label} 格式，请在「输出格式」中选择 PNG、WebP、AVIF 或 JPEG。")
                 }
                 Locale::En => format!(
-                    "Saving as {label} is not supported. Choose PNG, WebP, AVIF, or JPEG in Output Format."
+                    "Re-encoding to {label} is not supported. Choose PNG, WebP, AVIF, or JPEG in Output Format."
                 ),
             }))
         }
@@ -1104,8 +1104,8 @@ fn validate_output_size(width: u32, height: u32) -> Result<(), Error> {
         return Err(Error::Message(
             current_locale()
                 .pick(
-                    "设置的尺寸太大了（单边最大 32,768 像素，总像素不超过 1 亿）",
-                    "Target dimensions are too large (max 32,768 px per side, 100M pixels total)",
+                    "目标尺寸超出处理上限（单边最大 32,768 px，总像素上限 1 亿）",
+                    "Target dimensions exceed processing limits (max 32,768 px per edge, 100M pixels total)",
                 )
                 .into(),
         ));

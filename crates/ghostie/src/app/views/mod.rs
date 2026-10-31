@@ -211,12 +211,12 @@ pub(super) fn parameter_help(id: &'static str, help: &'static str) -> impl IntoE
     btn.interactivity().tooltip(move |window, cx| {
         Tooltip::element(move |_, _| {
             div()
-                .w(px(236.))
+                .w(px(272.))
                 .whitespace_normal()
                 .line_height(relative(1.45))
                 .child(help)
         })
-        .w(px(256.))
+        .w(px(292.))
         .py(px(6.))
         .px(px(10.))
         .build(window, cx)

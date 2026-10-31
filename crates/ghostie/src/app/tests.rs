@@ -160,7 +160,7 @@ fn language_switch_persists_and_updates_ui(cx: &mut TestAppContext) {
         assert!(app.summary().0.starts_with("Drop images to begin"));
         assert_eq!(
             app.subfolder_input.read(cx).presentation().placeholder(),
-            &SharedString::from("Folder name")
+            &SharedString::from("Subfolder name")
         );
         assert_eq!(app.config.active().display_name(app.locale), "Balanced");
 
@@ -171,10 +171,10 @@ fn language_switch_persists_and_updates_ui(cx: &mut TestAppContext) {
             LanguagePreference::ZhCn
         );
         assert_eq!(app.primary_button_text(), "开始压缩");
-        assert!(app.summary().0.starts_with("先把图片拖进来"));
+        assert!(app.summary().0.starts_with("拖入图片即可开始"));
         assert_eq!(
             app.subfolder_input.read(cx).presentation().placeholder(),
-            &SharedString::from("文件夹名称")
+            &SharedString::from("子文件夹名称")
         );
         assert_eq!(app.config.active().display_name(app.locale), "均衡");
     });
