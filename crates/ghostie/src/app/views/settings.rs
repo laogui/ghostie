@@ -12,6 +12,7 @@ use gpui_kit::{div, px, rgb, Entity, Window};
 
 use crate::i18n::tr;
 
+use crate::app::state::current_quality;
 use crate::app::theme::Palette;
 use crate::app::views::{card, icon_parameter_label, parameter_help, MenuPick};
 use crate::app::{GhostApp, PopMenu};
@@ -89,6 +90,9 @@ impl GhostApp {
                         &suffix_example,
                     ))
                     .child(self.format_card(cx, palette, options))
+                    .when(current_quality(options).is_some(), |el| {
+                        el.child(self.quality_card(palette, options))
+                    })
                     .child(self.resize_card(palette, options))
                     .child(self.advanced_card(window, cx, palette, options))
                     .child(self.preset_actions_row(window, cx, palette))
@@ -135,12 +139,13 @@ impl GhostApp {
                                 .child(Icon::new(IconName::TriangleAlert).with_size(px(18.)))
                                 .child(strings.overwrite_confirm_title),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(palette.text))
-                                .child(strings.overwrite_confirm_body),
-                        )
+                        .child(div().text_sm().text_color(rgb(palette.text)).child(
+                            if self.confirm_overwrite_for_start {
+                                strings.overwrite_start_body
+                            } else {
+                                strings.overwrite_confirm_body
+                            },
+                        ))
                         .child(
                             h_flex()
                                 .justify_end()
@@ -149,7 +154,11 @@ impl GhostApp {
                                 .child(
                                     Button::new("cancel-overwrite")
                                         .small()
-                                        .label(strings.overwrite_confirm_cancel)
+                                        .label(if self.confirm_overwrite_for_start {
+                                            strings.overwrite_start_cancel
+                                        } else {
+                                            strings.overwrite_confirm_cancel
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.cancel_overwrite(window, cx);
                                         })),
@@ -158,7 +167,11 @@ impl GhostApp {
                                     Button::new("confirm-overwrite")
                                         .small()
                                         .danger()
-                                        .label(strings.overwrite_confirm_accept)
+                                        .label(if self.confirm_overwrite_for_start {
+                                            strings.overwrite_start_accept
+                                        } else {
+                                            strings.overwrite_confirm_accept
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_overwrite(cx);
                                         })),
@@ -218,6 +231,62 @@ impl GhostApp {
                         .text_color(rgb(palette.muted))
                         .child(strings.level_fast)
                         .child(strings.level_smallest),
+                ),
+        )
+    }
+
+    /// Lossy quality for the chosen output format (JPEG / WebP / AVIF).
+    pub(super) fn quality_card(
+        &self,
+        palette: &Palette,
+        options: &OptimizeOptions,
+    ) -> impl IntoElement {
+        let strings = tr(self.locale);
+        let value = current_quality(options).unwrap_or_default();
+        card(palette).child(
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                                    icon_parameter_label(
+                                        palette,
+                                        AssetIcon::Gauge,
+                                        "info-quality",
+                                        strings.quality_title,
+                                        strings.quality_help,
+                                    ),
+                                ))
+                                .child(div().text_xs().text_color(rgb(palette.warn)).child(
+                                    format!(
+                                        "· {} · {}",
+                                        options.output_format.label_in(self.locale),
+                                        strings.quality_lossy_badge
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.accent))
+                                .child(value.to_string()),
+                        ),
+                )
+                .child(Slider::new(&self.quality_slider))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child(strings.quality_small)
+                        .child(strings.quality_sharp),
                 ),
         )
     }

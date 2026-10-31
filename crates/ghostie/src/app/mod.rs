@@ -16,12 +16,13 @@ mod views;
 mod tests;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
-use ghostie_core::{AppConfig, JobEvent, Locale, Probe};
+use ghostie_core::{AppConfig, JobEvent, Locale, OutcomeAction, Probe};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::*;
@@ -114,6 +115,7 @@ enum RowStatus {
         output: PathBuf,
         new_size: u64,
         kept: bool,
+        action: OutcomeAction,
     },
     Failed {
         message: String,
@@ -146,6 +148,7 @@ struct GhostApp {
     files: Vec<FileRow>,
     next_id: u64,
     slider: Entity<SliderState>,
+    quality_slider: Entity<SliderState>,
     subfolder_input: Entity<InputState>,
     suffix_input: Entity<InputState>,
     width_input: Entity<InputState>,
@@ -158,13 +161,24 @@ struct GhostApp {
     cancel: Option<Arc<AtomicBool>>,
     events: Option<Receiver<JobEvent>>,
     probes: Vec<Receiver<(u64, Probe)>>,
+    scans: Vec<Receiver<Vec<PathBuf>>>,
+    /// Outputs from earlier runs of a row, which its re-run may replace.
+    previous_outputs: HashMap<u64, PathBuf>,
     cache: Option<tempfile::TempDir>,
-    poll: Option<Task<()>>,
+    /// The 48 ms poll loop is running. It stops itself when nothing is pending.
+    polling: bool,
+    /// Pending debounced config save.
+    save_task: Option<Task<()>>,
+    /// When the current batch started, to ignore an accidental double click
+    /// turning "Start" straight into "Stop".
+    started_at: Option<std::time::Instant>,
     menu: Option<PopMenu>,
     settings_open: bool,
     advanced_expanded: bool,
     overwrite_confirmed: bool,
     confirm_overwrite_open: bool,
+    /// The open overwrite dialog was raised by "Start", not by a setting change.
+    confirm_overwrite_for_start: bool,
     applied_dark: Option<bool>,
     banner: Option<String>,
     _subs: Vec<Subscription>,

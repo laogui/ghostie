@@ -95,7 +95,7 @@ fn adding_files_does_not_autostart_until_primary_is_clicked(cx: &mut TestAppCont
         let path1 = dir.path().join("a.png");
         fs::write(&path1, encode_png_rgba(1, 1, &[255; 4]).unwrap()).unwrap();
 
-        app.add_paths(vec![path1], true, cx);
+        app.add_paths(vec![path1], cx);
         assert_eq!(app.files.len(), 1);
         assert!(!app.running);
         assert!(matches!(
@@ -116,13 +116,14 @@ fn adding_files_does_not_autostart_until_primary_is_clicked(cx: &mut TestAppCont
                 width: 1,
                 height: 1,
                 kept_original: false,
+                action: ghostie_core::OutcomeAction::Optimized,
             },
         });
         assert!(app.all_finished());
 
         let path2 = dir.path().join("b.png");
         fs::write(&path2, encode_png_rgba(1, 1, &[200; 4]).unwrap()).unwrap();
-        app.add_paths(vec![path2], true, cx);
+        app.add_paths(vec![path2], cx);
         assert!(!app.running);
         assert!(!app.all_finished());
         assert_eq!(app.actionable_count(), 1);
@@ -333,6 +334,7 @@ fn late_probe_cannot_replace_completed_measurements(cx: &mut TestAppContext) {
                 width: 32,
                 height: 24,
                 kept_original: false,
+                action: ghostie_core::OutcomeAction::Optimized,
             },
         });
         app.apply_probe(
@@ -360,7 +362,7 @@ fn repeated_import_keeps_all_probe_receivers(cx: &mut TestAppContext) {
         for i in 0..2 {
             let path = dir.path().join(format!("{i}.png"));
             fs::write(&path, encode_png_rgba(1, 1, &[255; 4]).unwrap()).unwrap();
-            app.add_paths(vec![path], false, cx);
+            app.add_paths(vec![path], cx);
         }
         assert_eq!(app.files.len(), 2);
         assert_eq!(app.probes.len(), 2);
@@ -388,6 +390,7 @@ fn summary_counts_larger_outputs(cx: &mut TestAppContext) {
                     output: "out.png".into(),
                     new_size,
                     kept: false,
+                    action: ghostie_core::OutcomeAction::Optimized,
                 },
             );
             file.original_size = Some(100);

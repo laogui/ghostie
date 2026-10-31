@@ -11,6 +11,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{set_locale, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{Entity, Subscription, Window};
+use std::time::Duration;
 
 use crate::i18n::{new_preset_name, tr};
 
@@ -35,7 +36,6 @@ impl GhostApp {
         set_locale(locale.code());
         let strings = tr(locale);
         let opts = config.active().options.clone();
-        let overwrite_already_active = would_overwrite_originals(&opts);
 
         let slider = cx.new(|_| {
             SliderState::new()
@@ -43,6 +43,13 @@ impl GhostApp {
                 .max(6.0)
                 .step(1.0)
                 .default_value(opts.compression_level as f32)
+        });
+        let quality_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(f32::from(current_quality(&opts).unwrap_or(82)))
         });
         let subfolder_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -90,7 +97,23 @@ impl GhostApp {
                     if this.mute {
                         return;
                     }
-                    this.update_options(cx, |opts| opts.compression_level = value);
+                    this.update_options_debounced(cx, |opts| opts.compression_level = value);
+                });
+            },
+        );
+        let quality_sub = cx.subscribe_in(
+            &quality_slider,
+            window,
+            |_this, state, event: &SliderEvent, window, cx| {
+                if !matches!(event, SliderEvent::Change(_)) {
+                    return;
+                }
+                let value = state.read(cx).value().start().round().clamp(1.0, 100.0) as u8;
+                cx.defer_in(window, move |this, _, cx| {
+                    if this.mute {
+                        return;
+                    }
+                    this.update_options_debounced(cx, |opts| set_current_quality(opts, value));
                 });
             },
         );
@@ -131,6 +154,7 @@ impl GhostApp {
             files: Vec::new(),
             next_id: 1,
             slider,
+            quality_slider,
             subfolder_input,
             suffix_input,
             width_input,
@@ -143,20 +167,26 @@ impl GhostApp {
             cancel: None,
             events: None,
             probes: Vec::new(),
+            scans: Vec::new(),
+            previous_outputs: Default::default(),
             cache: tempfile::Builder::new()
                 .prefix("ghostie-session-")
                 .tempdir()
                 .ok(),
-            poll: None,
+            polling: false,
+            save_task: None,
+            started_at: None,
             menu: None,
             settings_open: false,
             advanced_expanded: false,
-            overwrite_confirmed: overwrite_already_active,
+            overwrite_confirmed: false,
             confirm_overwrite_open: false,
+            confirm_overwrite_for_start: false,
             applied_dark: None,
             banner: None,
             _subs: vec![
                 slider_sub,
+                quality_sub,
                 subfolder_sub,
                 suffix_sub,
                 width_sub,
@@ -173,10 +203,30 @@ impl GhostApp {
         self.config.active().options.clone()
     }
 
+    /// Change the active preset and save it right away.
     pub(super) fn update_options(
         &mut self,
         cx: &mut Context<Self>,
         mutate: impl FnOnce(&mut OptimizeOptions),
+    ) {
+        self.apply_options(cx, mutate, false);
+    }
+
+    /// Change the active preset and save it once typing or dragging pauses,
+    /// instead of rewriting and fsyncing the config on every keystroke.
+    pub(super) fn update_options_debounced(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut OptimizeOptions),
+    ) {
+        self.apply_options(cx, mutate, true);
+    }
+
+    fn apply_options(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut OptimizeOptions),
+        debounce: bool,
     ) {
         if self.mute {
             return;
@@ -188,25 +238,50 @@ impl GhostApp {
         let next = next.normalized();
         let now_overwriting = would_overwrite_originals(&next);
         preset.options = next;
-        if !was_overwriting && now_overwriting && !self.overwrite_confirmed {
+        if !was_overwriting && now_overwriting {
             self.confirm_overwrite_open = true;
+            self.confirm_overwrite_for_start = false;
         } else if !now_overwriting {
             self.confirm_overwrite_open = false;
         }
-        if let Err(err) = save_config_to(&self.config, &self.config_path) {
-            self.banner = Some(err.to_string());
+        if debounce {
+            self.save_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                let _ = this.update(cx, |this, cx| this.save_now(cx));
+            }));
+        } else {
+            self.save_now(cx);
         }
         cx.notify();
     }
 
+    pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
+        self.save_task = None;
+        if let Err(err) = save_config_to(&self.config, &self.config_path) {
+            self.banner = Some(err.to_string());
+            cx.notify();
+        }
+    }
+
     pub(super) fn confirm_overwrite(&mut self, cx: &mut Context<Self>) {
-        self.overwrite_confirmed = true;
         self.confirm_overwrite_open = false;
+        if std::mem::take(&mut self.confirm_overwrite_for_start) {
+            // Consent covers this one batch only.
+            self.overwrite_confirmed = true;
+            self.start_batch(cx);
+            self.overwrite_confirmed = false;
+        }
         cx.notify();
     }
 
     pub(super) fn cancel_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_overwrite_open = false;
+        if std::mem::take(&mut self.confirm_overwrite_for_start) {
+            cx.notify();
+            return;
+        }
         self.update_options(cx, |opts| {
             opts.add_suffix = true;
             if ghostie_core::safe_suffix(&opts.suffix).is_empty() {
@@ -264,6 +339,11 @@ impl GhostApp {
         self.slider.update(cx, |state, cx| {
             state.set_value(opts.compression_level as f32, window, cx);
         });
+        if let Some(quality) = current_quality(&opts) {
+            self.quality_slider.update(cx, |state, cx| {
+                state.set_value(f32::from(quality), window, cx);
+            });
+        }
         set_input(&self.subfolder_input, &opts.subfolder_name, window, cx);
         set_input(&self.suffix_input, &opts.suffix, window, cx);
         set_input(
@@ -465,6 +545,25 @@ impl GhostApp {
     }
 }
 
+/// The quality the slider edits: the one for the chosen lossy output format.
+pub(super) fn current_quality(options: &OptimizeOptions) -> Option<u8> {
+    match options.output_format {
+        OutputFormat::Jpeg => Some(options.jpeg_quality),
+        OutputFormat::Webp => Some(options.webp_quality),
+        OutputFormat::Avif => Some(options.avif_quality),
+        OutputFormat::Original | OutputFormat::Png => None,
+    }
+}
+
+pub(super) fn set_current_quality(options: &mut OptimizeOptions, value: u8) {
+    match options.output_format {
+        OutputFormat::Jpeg => options.jpeg_quality = value,
+        OutputFormat::Webp => options.webp_quality = value,
+        OutputFormat::Avif => options.avif_quality = value,
+        OutputFormat::Original | OutputFormat::Png => {}
+    }
+}
+
 pub(super) fn would_overwrite_originals(options: &OptimizeOptions) -> bool {
     let custom = options.save_mode == SaveMode::Custom;
     let has_subfolder =
@@ -493,7 +592,7 @@ pub(super) fn subscribe_text(
                 if this.mute {
                     return;
                 }
-                this.update_options(cx, |opts| apply(opts, value));
+                this.update_options_debounced(cx, |opts| apply(opts, value));
             });
         },
     )
