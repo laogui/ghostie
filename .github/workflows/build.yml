@@ -95,16 +95,16 @@ jobs:
         run: ./scripts/package-windows.ps1 -Target '${{ matrix.target }}'
 
       # Unsigned MSIX for the Microsoft Store, which signs it on publish.
-      # Set these as repository variables (Settings > Secrets and variables >
-      # Actions > Variables) from Partner Center > Product identity.
+      # Values come from Partner Center > Product identity; they are public
+      # (every installed package shows them). Repository variables override.
       - name: Package Microsoft Store (MSIX)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
-          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME || 'laogui.Ghostie' }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER || 'CN=B9FEF185-C579-4494-BC8F-5AFD84EF977B' }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME || 'laogui' }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME || 'Ghostie' }}
         run: ./scripts/package-msix.ps1 -Target '${{ matrix.target }}'
 
       - name: Upload application packages
