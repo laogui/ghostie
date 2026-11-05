@@ -1,0 +1,29 @@
+Generated with the built-in image_gen tool.
+Reference: assets/icon.png (brand context).
+
+Variant 1
+Use case: logo-brand
+Asset type: final standalone macOS Dock application icon for Ghostie, a lightweight local image compressor.
+Primary request: Radically simplify the reference icon into one bold white ghost silhouette on a solid saturated violet rounded-square tile. The reference is brand context only; remove its photographs, straps, arms, mouth and all decorative effects.
+Subject: One friendly ghost, upright and symmetrical, rounded domed head, softly tapering body and just three broad rounded scallops at bottom, two large simple dark violet vertical oval eyes. No mouth. One large silhouette.
+Style: exceptionally clean flat graphic, vector-like crisp edges, premium restrained utility-app identity. Exactly white and violet. No gradients, no 3D, no bevels, no glow, no texture.
+Composition: square canvas, centered icon. Rounded-square tile occupies 88% of canvas with transparent exterior; ghost occupies 65% of tile width and 75% height, generous clear silhouette. Icon must immediately read as a ghost at 32 px.
+Constraints: single finished icon, no mockup, no grid, no letters, no numbers, no text, no watermark, no extra symbols. Actual transparent background outside the purple tile.
+
+Variant 2
+Use case: logo-brand
+Asset type: final standalone macOS Dock application icon for Ghostie, a lightweight local image compressor.
+Primary request: A minimal pale-ivory rounded-square app tile with one rich violet ghost silhouette. Reference is brand context only; remove the photo stack, strap and all decoration.
+Subject: One chunky friendly purple ghost with a broad round head, a short body and three large rounded lobes at the bottom. Two large ivory pill-shaped eyes cut out of the solid silhouette. No mouth, no arms, no extra objects.
+Style: flat vector-like graphic with immaculate curves, quiet and distinctive. Bold solid violet silhouette and nearly white tile; very subtle tile shading permitted but silhouette fully flat. No bevel, gloss, glow or texture.
+Composition: square canvas, tile occupies 88% of canvas, actual transparency outside tile. Ghost centered and large, fills 70% tile width and 76% tile height. Clear confident silhouette designed specifically to remain legible at 32px in a Dock.
+Constraints: one finished standalone icon only, no presentation board, no text, no mockup, no watermark, no outlines, no photographs, no compression arrows.
+
+Variant 3
+Use case: logo-brand
+Asset type: final standalone transparent macOS Dock application icon for Ghostie, local image compressor.
+Primary request: A freestanding minimalist violet ghost mascot with NO background tile at all. Reference is brand context only. Distill identity into a single large clear ghost with two eyes.
+Subject: upright friendly ghost with rounded dome, a slightly asymmetric flowing lower hem with just three broad rounded lobes, no arms, two bold dark purple oval eyes, no mouth. Almost the entire body is one medium-light lavender-violet color, with only extremely gentle broad shading giving a soft matte inflated shape, no fine detail.
+Style: restrained soft dimensional app symbol, iconic and simple with a strong chunky silhouette. No glossy highlights, no light rays, no glow, no small folds, no texture, no outlines.
+Composition: square canvas, one centered ghost occupying about 78% of canvas width and 86% height, large eyes clearly recognizable at 32px. True fully transparent space all around the silhouette, no tile, no circle, no background, no ground plane, no cast shadow.
+Constraints: one standalone icon only. No photographs, no straps, no hands, no mouth, no stars, no extra symbols, no text, no mockup, no grid, no watermark.

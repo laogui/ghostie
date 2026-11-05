@@ -28,7 +28,8 @@ use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     actions, px, size, App, AssetSource, Bounds, Entity, FocusHandle, Focusable, KeyBinding,
-    Result as GpuiResult, SharedString, Subscription, Task, WindowBounds, WindowOptions,
+    Result as GpuiResult, ScrollHandle, SharedString, Subscription, Task, WindowBounds,
+    WindowOptions,
 };
 
 actions!(ghostie, [PasteClipboard, StartOrPrimary, CloseSheet]);
@@ -140,6 +141,12 @@ enum PopMenu {
     Threads,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsSection {
+    CompressionOutput,
+    General,
+}
+
 struct GhostApp {
     focus: FocusHandle,
     config: AppConfig,
@@ -174,6 +181,9 @@ struct GhostApp {
     started_at: Option<std::time::Instant>,
     menu: Option<PopMenu>,
     settings_open: bool,
+    settings_section: SettingsSection,
+    settings_compression_scroll: ScrollHandle,
+    settings_general_scroll: ScrollHandle,
     advanced_expanded: bool,
     overwrite_confirmed: bool,
     confirm_overwrite_open: bool,

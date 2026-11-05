@@ -5,6 +5,8 @@ use gpui_kit::component::{h_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, Window};
 
+use gpui_kit::TestSupportExt as _;
+
 use crate::i18n::{save_summary_line, tr};
 
 use crate::app::theme::Palette;
@@ -24,14 +26,13 @@ impl GhostApp {
         let (summary, overwrites) = save_summary_line(locale, options);
         card(palette)
             .id("quick-save-bar")
+            .test_support()
             .px(px(12.))
             .py(px(10.))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(palette.accent)))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.settings_open = true;
-                this.menu = None;
-                cx.notify();
+                this.open_settings(cx);
             }))
             .child(
                 h_flex()

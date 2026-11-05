@@ -3,6 +3,7 @@
 use ghostie_core::{format_bytes, Locale, OutcomeAction};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, img, px, relative, rgb, ObjectFit, SharedString, Window};
@@ -93,6 +94,12 @@ impl GhostApp {
         let progress = self.overall();
         let processed = self.processed_count();
         let running = self.running;
+        let header = file_list_header(locale, running, processed, self.files.len());
+        let header = if running {
+            format!("{header} · {}%", (progress * 100.).floor() as u32)
+        } else {
+            header
+        };
         v_flex()
             .flex_1()
             .min_h(px(180.))
@@ -113,12 +120,7 @@ impl GhostApp {
                         div()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child(file_list_header(
-                                locale,
-                                running,
-                                processed,
-                                self.files.len(),
-                            )),
+                            .child(header),
                     )
                     .child(
                         h_flex()
@@ -145,7 +147,8 @@ impl GhostApp {
             .when(running, |el| {
                 el.child(
                     div()
-                        .h(px(3.))
+                        .h(px(6.))
+                        .flex_shrink_0()
                         .w_full()
                         .bg(rgb(palette.track))
                         .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent))),
@@ -208,7 +211,14 @@ impl GhostApp {
             .map(format_bytes)
             .unwrap_or_else(|| "…".into());
         let (right, detail) = match &file.status {
-            RowStatus::Running { .. } => (strings.status_running.into(), None),
+            RowStatus::Running { shown } => (
+                format!(
+                    "{} {}%",
+                    strings.status_running,
+                    (shown.clamp(0.0, 0.99) * 100.).floor() as u32
+                ),
+                None,
+            ),
             RowStatus::Done {
                 new_size, action, ..
             } => {
@@ -234,6 +244,7 @@ impl GhostApp {
             RowStatus::Probing => (strings.status_probing.into(), None),
         };
         v_flex()
+            .id(SharedString::from(format!("file-row-{id}")))
             .px(px(12.))
             .py(px(8.))
             .bg(rgb(bg))
@@ -326,6 +337,25 @@ impl GhostApp {
                         )
                     }),
             )
+            .when(running, |el| {
+                let RowStatus::Running { shown } = file.status else {
+                    return el;
+                };
+                el.child(
+                    div()
+                        .ml(px(46.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgb(palette.track))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(shown.clamp(0.0, 0.99)))
+                                .bg(rgb(palette.accent)),
+                        ),
+                )
+            })
     }
 }
 
@@ -373,10 +403,87 @@ pub(super) fn status_mark(status: &RowStatus, palette: &Palette) -> impl IntoEle
         RowStatus::Running { .. } => (IconName::LoaderCircle, palette.accent),
         RowStatus::Pending | RowStatus::Probing => (IconName::Minus, palette.muted),
     };
+    let mark = if matches!(status, RowStatus::Running { .. }) {
+        Spinner::new()
+            .icon(IconName::LoaderCircle)
+            .small()
+            .color(rgb(color).into())
+            .ease(|delta| delta)
+            .into_any_element()
+    } else {
+        Icon::new(icon)
+            .small()
+            .text_color(rgb(color))
+            .into_any_element()
+    };
     div()
         .w(px(18.))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).small().text_color(rgb(color)))
+        .child(mark)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Render, TestAppContext};
+
+    struct StatusHost(RowStatus);
+
+    impl Render for StatusHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            status_mark(&self.0, &Palette::new(false))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn active_status_requests_animation_frames_without_progress_events(cx: &mut TestAppContext) {
+        let window = cx.open_window(gpui_kit::size(px(100.), px(100.)), |_, _| {
+            StatusHost(RowStatus::Running { shown: 0.18 })
+        });
+        cx.run_until_parked();
+        assert!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap()
+                > 0
+        );
+        window
+            .update(cx, |view, _, cx| {
+                view.0 = RowStatus::Pending;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Drain the callback left by the final spinning frame, then draw idle.
+        window
+            .update(cx, |_, window, cx| {
+                window.simulate_next_frame(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[gpui_kit::test]
+    fn active_status_respects_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.open_window(gpui_kit::size(px(100.), px(100.)), |_, _| {
+            StatusHost(RowStatus::Running { shown: 0.18 })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
+    }
 }

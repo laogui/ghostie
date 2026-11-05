@@ -1,0 +1,29 @@
+Mode: built-in image_gen. New generations without image references.
+
+12-pinch / 挤压
+Use case: logo-brand.
+Asset type: standalone macOS Dock application icon concept for Ghostie, a lightweight image compression tool.
+Design direction: mature abstract geometric symbol, extremely simple, one recognizable bold silhouette readable at 32 pixels. No literal ghosts, eyes, faces, pictures, mountains, files, letters, readable typography, arrows, badges, sparkles or thin decorative lines.
+Composition: square canvas, one centered rounded-square tile occupying 88% canvas width, actual transparent space outside the tile, clean smooth alpha edge with no fringe or stray pixels. Main symbol is large, about 65% of tile width. One icon only, not a presentation sheet, grid or mockup. Restrained matte finish, no glow, no texture, no photorealistic rendering.
+Primary request: A single wide solid pale-lavender capsule horizontally squeezed at its center into a short narrow waist, with thick rounded lobes on the left and right. Cut one very small dark vertical rounded slot exactly through the central waist so the symbol is separated into two matching substantial inward-pressing halves. The halves nearly meet. Outer silhouette resembles two compact soft wedges leaning inward, strongly horizontal, not a bow tie with sharp points or a butterfly. Charcoal tile. Exactly two colors, flat graphic geometry, straight-on. The central gap is clear and robust at 32px. Quiet, compact, almost industrial.
+
+13-interlock / 嵌合
+Use case: logo-brand.
+Asset type: standalone macOS Dock application icon concept for Ghostie, a lightweight image compression tool.
+Design direction: mature abstract geometric symbol, extremely simple, one recognizable bold silhouette readable at 32 pixels. No literal ghosts, eyes, faces, pictures, mountains, files, letters, readable typography, arrows, badges, sparkles or thin decorative lines.
+Composition: square canvas, one centered rounded-square tile occupying 88% canvas width, actual transparent space outside the tile, clean smooth alpha edge with no fringe or stray pixels. Main symbol is large, about 65% of tile width. One icon only, not a presentation sheet, grid or mockup. Restrained matte finish, no glow, no texture, no photorealistic rendering.
+Primary request: Two thick open rounded brackets interlock to form one compact nearly square emblem. Upper-left bracket is rich violet, lower-right bracket is medium lavender. They each have exactly one broad right-angle bend and blunt rounded ends. Together they surround a single small off-center ivory square negative space. Just two pieces, not a chain link, not a maze or spiral. They look like two oversized soft machine parts fitting neatly together. Warm ivory tile. Entirely flat graphic, no gradient, no shadows. Carefully balanced geometry and substantial solid shapes.
+
+14-offset / 错位
+Use case: logo-brand.
+Asset type: standalone macOS Dock application icon concept for Ghostie, a lightweight image compression tool.
+Design direction: mature abstract geometric symbol, extremely simple, one recognizable bold silhouette readable at 32 pixels. No literal ghosts, eyes, faces, pictures, mountains, files, letters, readable typography, arrows, badges, sparkles or thin decorative lines.
+Composition: square canvas, one centered rounded-square tile occupying 88% canvas width, actual transparent space outside the tile, clean smooth alpha edge with no fringe or stray pixels. Main symbol is large, about 65% of tile width. One icon only, not a presentation sheet, grid or mockup. Restrained matte finish, no glow, no texture, no photorealistic rendering.
+Primary request: Two bold solid deep-violet rounded parallelogram slabs, stacked vertically with a narrow diagonal ivory gap between them, and slightly shifted horizontally in opposite directions. The two slabs form one compact forward-leaning asymmetric emblem. Lower slab is shorter than upper slab. All corners generously rounded. No folds, no ribbon, no interweaving, no loop, no arrowhead; merely two substantial quiet geometric blocks with one decisive separation. Pale lavender-white tile. Pure flat 2-color graphic, no gradients, no 3D, no shadows. Emphasis on silhouette, proportion and deliberate negative space.
+
+15-orbit-void / 留白
+Use case: logo-brand.
+Asset type: standalone macOS Dock application icon concept for Ghostie, a lightweight image compression tool.
+Design direction: mature abstract geometric symbol, extremely simple, one recognizable bold silhouette readable at 32 pixels. No literal ghosts, eyes, faces, pictures, mountains, files, letters, readable typography, arrows, badges, sparkles or thin decorative lines.
+Composition: square canvas, one centered rounded-square tile occupying 88% canvas width, actual transparent space outside the tile, clean smooth alpha edge with no fringe or stray pixels. Main symbol is large, about 65% of tile width. One icon only, not a presentation sheet, grid or mockup. Restrained matte finish, no glow, no texture, no photorealistic rendering.
+Primary request: One large solid ivory pebble-shaped disk with a flat clipped diagonal upper-right edge, and one small deep-violet circular hole placed off-center toward that clipped edge. A single chunky asymmetric annulus, like an abstract smooth stone with a hole, suggesting lightness from removing material. Shape remains broad and compact, not a letter, not a speech bubble, not an eye and not a droplet with a pointed tail. Bold deep-violet tile. Minimal two-color flat graphic, the hole about 24% of symbol width, thick robust body all around, no gradients or shadows. Sophisticated and memorable in miniature.

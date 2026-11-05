@@ -605,6 +605,16 @@ impl GhostApp {
         if self.files.is_empty() {
             return 0.0;
         }
-        self.processed_count() as f32 / self.files.len() as f32
+        // Include the worker's current stage so the first image can advance
+        // the bar. Reserve 100% for a terminal result, after the output is saved.
+        self.files
+            .iter()
+            .map(|file| match file.status {
+                RowStatus::Running { shown } => shown.clamp(0.0, 0.99),
+                RowStatus::Done { .. } | RowStatus::Failed { .. } | RowStatus::Cancelled => 1.0,
+                RowStatus::Pending | RowStatus::Probing => 0.0,
+            })
+            .sum::<f32>()
+            / self.files.len() as f32
     }
 }

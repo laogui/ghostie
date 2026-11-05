@@ -307,6 +307,36 @@ fn new_preset_name_is_committed_to_disk(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn active_file_progress_advances_batch_before_any_file_finishes(cx: &mut TestAppContext) {
+    with_app(cx, |app, _, _| {
+        app.files = vec![
+            row(1, RowStatus::Running { shown: 0.04 }),
+            row(2, RowStatus::Running { shown: 0.04 }),
+        ];
+        app.running = true;
+        app.apply_event(JobEvent::Progress {
+            id: 1,
+            progress: 0.6,
+        });
+        app.apply_event(JobEvent::Progress {
+            id: 2,
+            progress: 0.2,
+        });
+        assert_eq!(app.processed_count(), 0);
+        assert!((app.overall() - 0.4).abs() < 0.001);
+        app.apply_event(JobEvent::Progress {
+            id: 1,
+            progress: 0.18,
+        });
+        assert!((app.overall() - 0.4).abs() < 0.001);
+        app.files[0].status = RowStatus::Cancelled;
+        assert!((app.overall() - 0.6).abs() < 0.001);
+        app.files.clear();
+        assert_eq!(app.overall(), 0.0);
+    });
+}
+
 fn row(id: u64, status: RowStatus) -> FileRow {
     FileRow {
         id,
@@ -460,6 +490,83 @@ fn clicking_size_input_keeps_focus_and_accepts_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn clicking_settings_background_blurs_size_input_without_losing_its_value(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        window.click("resize-width", cx);
+        window.press(SELECT_ALL, cx);
+        window.input("320", cx);
+        assert_eq!(window.find("resize-width").focused(), Some(true));
+        // The scroll area's left padding is outside every input and card.
+        window.click_at(
+            "settings-compression-scroll",
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        );
+        assert_eq!(window.find("resize-width").focused(), Some(false));
+        assert!(app.read(cx).focus.is_focused(window));
+        window.input("7", cx);
+        assert_eq!(app.read(cx).width_input.read(cx).value().as_str(), "320");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.options().resize_width, 320);
+    });
+}
+
+#[gpui_kit::test]
+fn input_clicks_keep_editing_and_background_click_commits_preset_name(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        window.click("resize-width", cx);
+        window.click("resize-width", cx);
+        assert_eq!(window.find("resize-width").focused(), Some(true));
+        window.press(SELECT_ALL, cx);
+        window.input("320", cx);
+        window.click("resize-height", cx);
+        assert_eq!(window.find("resize-width").focused(), Some(false));
+        assert_eq!(window.find("resize-height").focused(), Some(true));
+        window.press(SELECT_ALL, cx);
+        window.input("180", cx);
+        // Clicking the already-selected category must also leave text editing.
+        window.click("settings-compression", cx);
+        assert_eq!(window.find("resize-height").focused(), Some(false));
+        window.click("edit-default", cx);
+        window.press(SELECT_ALL, cx);
+        window.input("常用尺寸", cx);
+    })
+    .unwrap();
+    // Let the editor's focus observer settle, as it does between native events.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(app
+            .read(cx)
+            .rename_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+        window.click_at(
+            "settings-compression-scroll",
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        );
+        assert!(app.read(cx).focus.is_focused(window));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.options().resize_width, 320);
+        assert_eq!(app.options().resize_height, 180);
+        assert!(app.renaming_id.is_none());
+        assert_eq!(app.config.active().name, "常用尺寸");
+        assert_eq!(load_config_from(&app.config_path).active().name, "常用尺寸");
+    });
+}
+
+#[gpui_kit::test]
 fn preset_tab_edit_renames_directly_and_bottom_buttons_reset_and_delete(cx: &mut TestAppContext) {
     let (handle, app, _dir) = test_app(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -484,16 +591,227 @@ fn preset_tab_edit_renames_directly_and_bottom_buttons_reset_and_delete(cx: &mut
         });
         window.render_frame(cx);
         assert_eq!(app.read(cx).options().compression_level, 5);
+        window.scroll(
+            "settings-compression-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+            cx,
+        );
         window.click("reset-preset", cx);
         assert_eq!(app.read(cx).options().compression_level, 2);
 
         // Add a custom preset, then delete it via the standalone bottom button.
+        window.scroll(
+            "settings-compression-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(1000.))),
+            cx,
+        );
         window.click("add-preset", cx);
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).config.presets.len(), 4);
+        window.scroll(
+            "settings-compression-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+            cx,
+        );
         window.click("delete-preset", cx);
         assert_eq!(app.read(cx).config.presets.len(), 3);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_categories_commit_rename_and_reopen_at_compression(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        assert_eq!(
+            app.read(cx).settings_section,
+            SettingsSection::CompressionOutput
+        );
+        assert!(window.try_find("theme-dark").is_none());
+        window.click("edit-default", cx);
+        window.press(SELECT_ALL, cx);
+        window.input("日常压图", cx);
+        app.update(cx, |app, _| app.menu = Some(PopMenu::Format));
+        window.click("settings-general", cx);
+        assert_eq!(app.read(cx).settings_section, SettingsSection::General);
+        assert_eq!(app.read(cx).config.active().name, "日常压图");
+        assert!(app.read(cx).renaming_id.is_none());
+        assert!(app.read(cx).menu.is_none());
+        assert!(app.read(cx).focus.is_focused(window));
+        assert!(window.find("theme-dark").visible());
+        assert!(window.find("lang-en").visible());
+        for id in [
+            "add-preset",
+            "reset-preset",
+            "delete-preset",
+            "preset-tabs",
+            "toggle-advanced",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} belongs to compression settings"
+            );
+        }
+        window.click("close-settings", cx);
+        window.click("open-settings", cx);
+        assert_eq!(
+            app.read(cx).settings_section,
+            SettingsSection::CompressionOutput
+        );
+        assert!(window.find("add-preset").visible());
+        window.click("settings-general", cx);
+        window.click("close-settings", cx);
+        window.click("quick-save-bar", cx);
+        assert_eq!(
+            app.read(cx).settings_section,
+            SettingsSection::CompressionOutput
+        );
+        assert!(window.find("add-preset").visible());
+        assert_eq!(
+            load_config_from(&app.read(cx).config_path).active().name,
+            "日常压图"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn general_preferences_survive_preset_operations_and_reload(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        window.click("settings-general", cx);
+        window.click("theme-dark", cx);
+        window.click("lang-en", cx);
+        assert!(cx.theme().mode.is_dark());
+        assert_eq!(app.read(cx).locale, Locale::En);
+        window.click("settings-compression", cx);
+        window.click("preset-tab-web", cx);
+        let source = app.read(cx).options();
+        window.click("add-preset", cx);
+        assert_eq!(app.read(cx).options(), source);
+        assert!(app.read(cx).renaming_id.is_some());
+        window.input(" for testing", cx);
+        // Category changes must also commit a newly created preset's name.
+        window.click("settings-general", cx);
+        let custom_id = app.read(cx).config.active_preset_id.clone();
+        assert!(app.read(cx).config.active().name.ends_with(" for testing"));
+        window.click("settings-compression", cx);
+        app.update(cx, |app, cx| {
+            app.update_options(cx, |opts| opts.compression_level = 5)
+        });
+        window.render_frame(cx);
+        window.scroll(
+            "settings-compression-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+            cx,
+        );
+        window.click("reset-preset", cx);
+        window.click("delete-preset", cx);
+        assert!(!app
+            .read(cx)
+            .config
+            .presets
+            .iter()
+            .any(|preset| preset.id == custom_id));
+        let saved = load_config_from(&app.read(cx).config_path);
+        assert_eq!(saved.theme, ThemePreference::Dark);
+        assert_eq!(saved.language, LanguagePreference::En);
+        let config_path = app.read(cx).config_path.clone();
+        let reloaded = cx.new(|cx| GhostApp::new_with_config_path(window, cx, config_path));
+        assert_eq!(reloaded.read(cx).config.theme, ThemePreference::Dark);
+        assert_eq!(reloaded.read(cx).locale, Locale::En);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_layout_keeps_new_preset_separate_across_sizes_and_locales(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        for width in [580., 420.] {
+            window.resize(size(px(width), px(660.)));
+            window.bounds_changed(cx);
+            for language in [LanguagePreference::ZhCn, LanguagePreference::En] {
+                for theme in [ThemePreference::Light, ThemePreference::Dark] {
+                    app.update(cx, |app, cx| {
+                        app.set_language(language, window, cx);
+                        app.set_theme(theme, window, cx);
+                    });
+                    window.render_frame(cx);
+                    let tabs = window.find("preset-tabs");
+                    let add = window.find("add-preset");
+                    let tabs_bounds = tabs.bounds();
+                    let add_bounds = add.bounds();
+                    assert!(add.visible());
+                    assert!(add_bounds.size.height >= px(32.));
+                    assert!(add_bounds.right() <= px(width - 16.) + px(1.));
+                    assert!(!add.path().starts_with(tabs.path()));
+                    assert!(
+                        add_bounds.left() >= tabs_bounds.right() + px(11.)
+                            || add_bounds.top() >= tabs_bounds.bottom() + px(11.)
+                    );
+                    window.click("settings-general", cx);
+                    for id in ["theme-dark", "lang-en"] {
+                        let control = window.find(id);
+                        assert!(control.visible());
+                        assert!(control.bounds().right() <= px(width - 16.));
+                    }
+                    window.click("settings-compression", cx);
+                }
+            }
+        }
+        // Many presets and an unusually long name must not push New Preset out of view.
+        app.update(cx, |app, cx| {
+            for index in 0..8 {
+                let mut preset = ghostie_core::Preset::builtin_default();
+                preset.id = format!("layout-{index}");
+                preset.name = "Long custom preset name ".repeat(6);
+                preset.builtin = false;
+                app.config.presets.push(preset);
+            }
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let add = window.find("add-preset");
+        assert!(add.visible());
+        assert!(add.bounds().right() <= px(405.));
+        let tabs = window.find("preset-tabs").bounds();
+        assert!(add.bounds().top() >= tabs.bottom() + px(11.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_categories_keep_scroll_positions_independent(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.advanced_expanded = true;
+            cx.notify();
+        });
+        window.click("open-settings", cx);
+        let original_y = window.find("add-preset").bounds().top();
+        window.scroll(
+            "settings-compression-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-250.))),
+            cx,
+        );
+        let scrolled_y = window.find("add-preset").bounds().top();
+        assert!(scrolled_y < original_y);
+        assert!(window.find("settings-general").visible());
+        window.click("settings-general", cx);
+        assert!(window.find("theme-dark").visible());
+        assert!(
+            window.find("theme-dark").bounds().top()
+                > window.find("settings-general").bounds().bottom()
+        );
+        window.click("settings-compression", cx);
+        assert_eq!(window.find("add-preset").bounds().top(), scrolled_y);
+        assert!(window.try_find("theme-dark").is_none());
     })
     .unwrap();
 }

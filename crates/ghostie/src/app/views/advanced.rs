@@ -17,7 +17,7 @@ use crate::app::{GhostApp, PopMenu};
 impl GhostApp {
     pub(super) fn advanced_card(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
         palette: &Palette,
         options: &OptimizeOptions,
@@ -29,115 +29,110 @@ impl GhostApp {
         } else {
             IconName::ChevronDown
         };
-        v_flex()
-            .gap(px(12.))
-            .child(
-                card(palette).child(
-                    v_flex()
-                        .gap(px(12.))
-                        .child(
-                            h_flex()
-                                .id("toggle-advanced")
-                                .justify_between()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.advanced_expanded = !this.advanced_expanded;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .items_center()
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .child(
-                                            Icon::new(IconName::Settings2)
-                                                .small()
-                                                .text_color(rgb(palette.muted)),
-                                        )
-                                        .child(strings.advanced_title),
-                                )
-                                .child(Icon::new(chevron).small().text_color(rgb(palette.muted))),
-                        )
-                        .when(expanded, |el| {
-                            el.child(div().h(px(1.)).w_full().bg(rgb(palette.row_line)))
-                                .child(self.labeled_row(
-                                    palette,
-                                    AssetIcon::ShieldCheck,
-                                    strings.strip_title,
-                                    "info-strip",
-                                    strings.strip_help,
-                                    self.strip_switch(cx, palette, options),
-                                ))
-                                .child(self.labeled_row(
-                                    palette,
-                                    AssetIcon::Loader,
-                                    strings.interlace_title,
-                                    "info-interlace",
-                                    strings.interlace_help,
-                                    self.interlace_switch(cx, palette, options),
-                                ))
-                                .child(self.toggle_row(
-                                    "zopfli",
-                                    AssetIcon::Zap,
-                                    true,
-                                    options.zopfli,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.zopfli = on,
-                                ))
-                                .child(self.toggle_row(
-                                    "alpha",
-                                    AssetIcon::Layers,
-                                    false,
-                                    options.optimize_alpha,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.optimize_alpha = on,
-                                ))
-                                .child(self.toggle_row(
-                                    "mtime",
-                                    AssetIcon::Clock,
-                                    false,
-                                    options.preserve_timestamps,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.preserve_timestamps = on,
-                                ))
-                                .child(self.toggle_row(
-                                    "keep",
-                                    AssetIcon::Undo2,
-                                    false,
-                                    options.keep_original_if_bigger,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.keep_original_if_bigger = on,
-                                ))
-                                .child(self.toggle_row(
-                                    "shrink",
-                                    AssetIcon::Scaling,
-                                    false,
-                                    options.shrink_only,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.shrink_only = on,
-                                ))
-                                .child(self.toggle_row(
-                                    "replace",
-                                    AssetIcon::FolderOutput,
-                                    false,
-                                    options.replace_existing,
-                                    palette,
-                                    cx,
-                                    |opts, on| opts.replace_existing = on,
-                                ))
-                                .child(self.threads_row(cx, palette, options))
-                        }),
-                ),
-            )
-            .when(expanded, |el| {
-                el.child(self.appearance_and_language_card(window, cx, palette))
-            })
+        v_flex().gap(px(12.)).child(
+            card(palette).child(
+                v_flex()
+                    .gap(px(12.))
+                    .child(
+                        h_flex()
+                            .id("toggle-advanced")
+                            .justify_between()
+                            .items_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.advanced_expanded = !this.advanced_expanded;
+                                cx.notify();
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .child(
+                                        Icon::new(IconName::Settings2)
+                                            .small()
+                                            .text_color(rgb(palette.muted)),
+                                    )
+                                    .child(strings.advanced_title),
+                            )
+                            .child(Icon::new(chevron).small().text_color(rgb(palette.muted))),
+                    )
+                    .when(expanded, |el| {
+                        el.child(div().h(px(1.)).w_full().bg(rgb(palette.row_line)))
+                            .child(self.labeled_row(
+                                palette,
+                                AssetIcon::ShieldCheck,
+                                strings.strip_title,
+                                "info-strip",
+                                strings.strip_help,
+                                self.strip_switch(cx, palette, options),
+                            ))
+                            .child(self.labeled_row(
+                                palette,
+                                AssetIcon::Loader,
+                                strings.interlace_title,
+                                "info-interlace",
+                                strings.interlace_help,
+                                self.interlace_switch(cx, palette, options),
+                            ))
+                            .child(self.toggle_row(
+                                "zopfli",
+                                AssetIcon::Zap,
+                                true,
+                                options.zopfli,
+                                palette,
+                                cx,
+                                |opts, on| opts.zopfli = on,
+                            ))
+                            .child(self.toggle_row(
+                                "alpha",
+                                AssetIcon::Layers,
+                                false,
+                                options.optimize_alpha,
+                                palette,
+                                cx,
+                                |opts, on| opts.optimize_alpha = on,
+                            ))
+                            .child(self.toggle_row(
+                                "mtime",
+                                AssetIcon::Clock,
+                                false,
+                                options.preserve_timestamps,
+                                palette,
+                                cx,
+                                |opts, on| opts.preserve_timestamps = on,
+                            ))
+                            .child(self.toggle_row(
+                                "keep",
+                                AssetIcon::Undo2,
+                                false,
+                                options.keep_original_if_bigger,
+                                palette,
+                                cx,
+                                |opts, on| opts.keep_original_if_bigger = on,
+                            ))
+                            .child(self.toggle_row(
+                                "shrink",
+                                AssetIcon::Scaling,
+                                false,
+                                options.shrink_only,
+                                palette,
+                                cx,
+                                |opts, on| opts.shrink_only = on,
+                            ))
+                            .child(self.toggle_row(
+                                "replace",
+                                AssetIcon::FolderOutput,
+                                false,
+                                options.replace_existing,
+                                palette,
+                                cx,
+                                |opts, on| opts.replace_existing = on,
+                            ))
+                            .child(self.threads_row(cx, palette, options))
+                    }),
+            ),
+        )
     }
 
     pub(super) fn strip_switch(

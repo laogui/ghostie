@@ -8,6 +8,8 @@ use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, IconName, Siza
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, SharedString, Window};
 
+use gpui_kit::TestSupportExt as _;
+
 use crate::i18n::tr;
 
 use crate::app::theme::Palette;
@@ -181,74 +183,96 @@ impl GhostApp {
             .position(|preset| preset.id == self.config.active_preset_id)
             .unwrap_or(0);
         let renaming = self.renaming_id.clone();
-        h_flex()
-            .justify_between()
-            .items_center()
-            .flex_wrap()
-            .gap(px(8.))
+        v_flex()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(strings.presets_title),
+            )
             .child(
                 h_flex()
-                    .bg(rgb(palette.track))
-                    .rounded(px(10.))
-                    .p(px(3.))
-                    .gap(px(2.))
+                    .items_center()
                     .flex_wrap()
-                    .children(
-                        self.config
-                            .presets
-                            .iter()
-                            .enumerate()
-                            .map(|(index, preset)| {
-                                let on = index == active;
-                                let id = preset.id.clone();
-                                let name = preset.display_name(locale).to_string();
-                                let editing = renaming.as_deref() == Some(preset.id.as_str());
-                                let show_edit_btn = on && !editing;
-                                h_flex()
-                                    .gap(px(2.))
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(8.))
-                                    .items_center()
-                                    .bg(rgb(if on { palette.card } else { palette.track }))
-                                    .border_1()
-                                    .border_color(rgb(if on {
-                                        palette.border
-                                    } else {
-                                        palette.track
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .id(SharedString::from(format!("preset-tab-{id}")))
-                                            .items_center()
-                                            .px(px(4.))
-                                            .py(px(2.))
-                                            .cursor_pointer()
-                                            .text_sm()
-                                            .text_color(rgb(if on {
-                                                palette.accent
-                                            } else {
-                                                palette.text
-                                            }))
-                                            .font_weight(if on {
-                                                gpui_kit::FontWeight::MEDIUM
-                                            } else {
-                                                gpui_kit::FontWeight::NORMAL
-                                            })
-                                            .when(!editing, |el| el.child(name.clone()))
-                                            .when(editing, |el| {
-                                                el.w(px(96.)).child(Input::new(&self.rename_input))
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if this.renaming_id.is_none() {
-                                                    this.select_preset(index, window, cx);
-                                                }
-                                            })),
-                                    )
-                                    .when(show_edit_btn, |el| {
-                                        let id_btn = id.clone();
-                                        el.child(
-                                            Button::new(SharedString::from(format!("edit-{id}")))
+                    .gap(px(12.))
+                    .child(
+                        h_flex()
+                            .id("preset-tabs")
+                            .test_support()
+                            .max_w_full()
+                            .bg(rgb(palette.track))
+                            .rounded(px(10.))
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .flex_wrap()
+                            .children(self.config.presets.iter().enumerate().map(
+                                |(index, preset)| {
+                                    let on = index == active;
+                                    let id = preset.id.clone();
+                                    let name = preset.display_name(locale).to_string();
+                                    let editing = renaming.as_deref() == Some(preset.id.as_str());
+                                    let show_edit_btn = on && !editing;
+                                    h_flex()
+                                        .max_w_full()
+                                        .min_w(px(0.))
+                                        .gap(px(2.))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(8.))
+                                        .items_center()
+                                        .bg(rgb(if on { palette.card } else { palette.track }))
+                                        .border_1()
+                                        .border_color(rgb(if on {
+                                            palette.border
+                                        } else {
+                                            palette.track
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .id(SharedString::from(format!("preset-tab-{id}")))
+                                                .test_support()
+                                                .items_center()
+                                                .px(px(4.))
+                                                .py(px(2.))
+                                                .cursor_pointer()
+                                                .text_sm()
+                                                .text_color(rgb(if on {
+                                                    palette.accent
+                                                } else {
+                                                    palette.text
+                                                }))
+                                                .font_weight(if on {
+                                                    gpui_kit::FontWeight::MEDIUM
+                                                } else {
+                                                    gpui_kit::FontWeight::NORMAL
+                                                })
+                                                .min_w(px(0.))
+                                                .when(!editing, |el| {
+                                                    el.child(div().truncate().child(name.clone()))
+                                                })
+                                                .when(editing, |el| {
+                                                    el.w(px(96.)).child(self.input_field(
+                                                        &self.rename_input,
+                                                        Input::new(&self.rename_input),
+                                                        cx,
+                                                    ))
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        if this.renaming_id.is_none() {
+                                                            this.select_preset(index, window, cx);
+                                                        }
+                                                    },
+                                                )),
+                                        )
+                                        .when(show_edit_btn, |el| {
+                                            let id_btn = id.clone();
+                                            el.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "edit-{id}"
+                                                )))
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(AssetIcon::Pencil)
@@ -262,14 +286,17 @@ impl GhostApp {
                                                         );
                                                     },
                                                 )),
-                                        )
-                                    })
-                            }),
+                                            )
+                                        })
+                                },
+                            )),
                     )
                     .child(
                         Button::new("add-preset")
-                            .ghost()
-                            .xsmall()
+                            .small()
+                            .h(px(32.))
+                            .flex_shrink_0()
+                            .label(strings.new_preset_action)
                             .icon(IconName::Plus)
                             .tooltip(strings.new_preset_tooltip)
                             .on_click(

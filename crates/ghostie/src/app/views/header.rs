@@ -7,6 +7,8 @@ use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, Window};
 
+use gpui_kit::TestSupportExt as _;
+
 use crate::i18n::tr;
 
 use crate::app::theme::Palette;
@@ -33,9 +35,7 @@ impl GhostApp {
                     .icon(IconName::Settings)
                     .tooltip(strings.settings_tooltip)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings_open = !this.settings_open;
-                        this.menu = None;
-                        cx.notify();
+                        this.open_settings(cx);
                     })),
             )
     }
@@ -49,13 +49,15 @@ impl GhostApp {
         let strings = tr(self.locale);
         let current = self.config.theme.clone();
         let current_lang = self.config.language;
-        card(palette).child(
+        card(palette).flex_shrink_0().child(
             v_flex()
                 .gap(px(10.))
                 .child(
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .flex_wrap()
+                        .gap(px(8.))
                         .child(
                             h_flex()
                                 .gap(px(6.))
@@ -107,6 +109,8 @@ impl GhostApp {
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .flex_wrap()
+                        .gap(px(8.))
                         .child(
                             h_flex()
                                 .gap(px(6.))
@@ -171,6 +175,7 @@ impl GhostApp {
         let on = current == pref;
         div()
             .id(id)
+            .test_support()
             .px(px(8.))
             .py(px(3.))
             .rounded(px(6.))
@@ -198,6 +203,7 @@ impl GhostApp {
         let on = current == pref;
         div()
             .id(id)
+            .test_support()
             .px(px(8.))
             .py(px(3.))
             .rounded(px(6.))

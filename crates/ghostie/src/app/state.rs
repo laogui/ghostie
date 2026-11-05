@@ -17,7 +17,7 @@ use crate::i18n::{new_preset_name, tr};
 
 use crate::app::platform::unique_millis;
 use crate::app::theme::is_dark;
-use crate::app::GhostApp;
+use crate::app::{GhostApp, SettingsSection};
 
 impl GhostApp {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -178,6 +178,9 @@ impl GhostApp {
             started_at: None,
             menu: None,
             settings_open: false,
+            settings_section: SettingsSection::CompressionOutput,
+            settings_compression_scroll: Default::default(),
+            settings_general_scroll: Default::default(),
             advanced_expanded: false,
             overwrite_confirmed: false,
             confirm_overwrite_open: false,
@@ -201,6 +204,29 @@ impl GhostApp {
 
     pub(super) fn options(&self) -> OptimizeOptions {
         self.config.active().options.clone()
+    }
+
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_section = SettingsSection::CompressionOutput;
+        self.settings_open = true;
+        self.menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn select_settings_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_section == section {
+            return;
+        }
+        self.commit_rename(cx);
+        self.menu = None;
+        self.settings_section = section;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     /// Change the active preset and save it right away.

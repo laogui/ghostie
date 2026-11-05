@@ -8,14 +8,16 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, Entity, Window};
+use gpui_kit::{div, px, rgb, Entity, Focusable as _, Window};
+
+use gpui_kit::TestSupportExt as _;
 
 use crate::i18n::tr;
 
 use crate::app::state::current_quality;
 use crate::app::theme::Palette;
 use crate::app::views::{card, icon_parameter_label, parameter_help, MenuPick};
-use crate::app::{GhostApp, PopMenu};
+use crate::app::{GhostApp, PopMenu, SettingsSection};
 
 impl GhostApp {
     /// Full-window slide-over Settings sheet.
@@ -43,6 +45,7 @@ impl GhostApp {
                 h_flex()
                     .px(px(16.))
                     .h(px(42.))
+                    .flex_shrink_0()
                     .justify_between()
                     .items_center()
                     .border_b_1()
@@ -69,33 +72,104 @@ impl GhostApp {
                     ),
             )
             .child(
+                h_flex()
+                    .id("settings-navigation")
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .gap(px(20.))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.card))
+                    .children(
+                        [
+                            (
+                                SettingsSection::CompressionOutput,
+                                "settings-compression",
+                                strings.settings_compression_output,
+                            ),
+                            (
+                                SettingsSection::General,
+                                "settings-general",
+                                strings.settings_general,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(section, id, label)| {
+                            let selected = self.settings_section == section;
+                            div()
+                                .id(id)
+                                .test_support()
+                                .py(px(10.))
+                                .border_b_2()
+                                .border_color(rgb(if selected {
+                                    palette.accent
+                                } else {
+                                    palette.card
+                                }))
+                                .text_sm()
+                                .font_weight(if selected {
+                                    gpui_kit::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui_kit::FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if selected {
+                                    palette.accent
+                                } else {
+                                    palette.muted
+                                }))
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(rgb(palette.accent)))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_settings_section(section, window, cx);
+                                }))
+                        }),
+                    ),
+            )
+            .child(
                 div()
-                    .id("settings-scroll")
+                    .id(match self.settings_section {
+                        SettingsSection::CompressionOutput => "settings-compression-scroll",
+                        SettingsSection::General => "settings-general-scroll",
+                    })
+                    .test_support()
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .track_scroll(match self.settings_section {
+                        SettingsSection::CompressionOutput => &self.settings_compression_scroll,
+                        SettingsSection::General => &self.settings_general_scroll,
+                    })
                     .px(px(16.))
                     .py(px(8.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(self.preset_bar(window, cx, palette))
-                    .child(self.level_card(cx, palette, options))
-                    .child(self.save_card(
-                        window,
-                        cx,
-                        palette,
-                        options,
-                        &sub_example,
-                        &suffix_example,
-                    ))
-                    .child(self.format_card(cx, palette, options))
-                    .when(current_quality(options).is_some(), |el| {
-                        el.child(self.quality_card(palette, options))
+                    .when(
+                        self.settings_section == SettingsSection::CompressionOutput,
+                        |el| {
+                            el.child(self.preset_bar(window, cx, palette))
+                                .child(self.level_card(cx, palette, options))
+                                .child(self.save_card(
+                                    window,
+                                    cx,
+                                    palette,
+                                    options,
+                                    &sub_example,
+                                    &suffix_example,
+                                ))
+                                .child(self.format_card(cx, palette, options))
+                                .when(current_quality(options).is_some(), |el| {
+                                    el.child(self.quality_card(palette, options))
+                                })
+                                .child(self.resize_card(cx, palette, options))
+                                .child(self.advanced_card(window, cx, palette, options))
+                                .child(self.preset_actions_row(window, cx, palette))
+                        },
+                    )
+                    .when(self.settings_section == SettingsSection::General, |el| {
+                        el.child(self.appearance_and_language_card(window, cx, palette))
                     })
-                    .child(self.resize_card(palette, options))
-                    .child(self.advanced_card(window, cx, palette, options))
-                    .child(self.preset_actions_row(window, cx, palette))
                     .child(
                         div()
                             .py(px(2.))
@@ -349,7 +423,11 @@ impl GhostApp {
                         h_flex()
                             .gap(px(8.))
                             .items_center()
-                            .child(div().flex_1().child(Input::new(&self.directory_input)))
+                            .child(div().flex_1().child(self.input_field(
+                                &self.directory_input,
+                                Input::new(&self.directory_input),
+                                cx,
+                            )))
                             .child(
                                 Button::new("pick-dir")
                                     .small()
@@ -488,7 +566,11 @@ impl GhostApp {
                     .text_color(rgb(palette.muted))
                     .child(example),
             )
-            .child(div().w(px(120.)).child(Input::new(input)))
+            .child(
+                div()
+                    .w(px(120.))
+                    .child(self.input_field(input, Input::new(input), cx)),
+            )
     }
 
     pub(super) fn format_card(
@@ -555,6 +637,7 @@ impl GhostApp {
 
     pub(super) fn resize_card(
         &self,
+        cx: &mut Context<Self>,
         palette: &Palette,
         options: &OptimizeOptions,
     ) -> impl IntoElement {
@@ -592,11 +675,11 @@ impl GhostApp {
                                 .text_color(rgb(palette.muted))
                                 .child(strings.width_label),
                         )
-                        .child(
-                            div()
-                                .w(px(88.))
-                                .child(Input::new(&self.width_input).id("resize-width")),
-                        )
+                        .child(div().w(px(88.)).child(self.input_field(
+                            &self.width_input,
+                            Input::new(&self.width_input).id("resize-width"),
+                            cx,
+                        )))
                         .child(div().text_color(rgb(palette.muted)).child("×"))
                         .child(
                             div()
@@ -604,7 +687,11 @@ impl GhostApp {
                                 .text_color(rgb(palette.muted))
                                 .child(strings.height_label),
                         )
-                        .child(div().w(px(88.)).child(Input::new(&self.height_input))),
+                        .child(div().w(px(88.)).child(self.input_field(
+                            &self.height_input,
+                            Input::new(&self.height_input).id("resize-height"),
+                            cx,
+                        ))),
                 )
                 .child(div().text_xs().text_color(rgb(palette.muted)).child(
                     if options.resize_width == 0 && options.resize_height == 0 {
@@ -616,5 +703,27 @@ impl GhostApp {
                     },
                 )),
         )
+    }
+
+    /// Release this field's focus on outside presses without intercepting
+    /// presses inside it, which the input uses to place its caret and select text.
+    pub(super) fn input_field(
+        &self,
+        state: &Entity<InputState>,
+        input: Input,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let state = state.clone();
+        div()
+            .id(("input-field", state.entity_id()))
+            .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                if state.read(cx).focus_handle(cx).is_focused(window) {
+                    this.focus.focus(window, cx);
+                    if state.entity_id() == this.rename_input.entity_id() {
+                        this.commit_rename(cx);
+                    }
+                }
+            }))
+            .child(input)
     }
 }
