@@ -1,0 +1,565 @@
+use super::*;
+use ghostie_core::{AppConfig, JobEvent, LanguagePreference, OptimizeOptions, ThemePreference};
+use model::{Model, Status};
+use nsh_core::{
+    element::Root,
+    platform::{Idiom, Os},
+};
+use nsh_engine::EngineConfig;
+use nsh_testing::{DialogAnswer, Headless};
+use std::{path::Path, time::Duration};
+
+#[derive(Clone, PartialEq, Props)]
+struct HarnessProps {
+    load_path: Prop<String>,
+    save_path: Prop<String>,
+}
+#[component]
+fn Harness(props: HarnessProps) -> impl IntoElement {
+    render(
+        ghostie_core::load_config_from(Path::new(&props.load_path.get())),
+        Some(PathBuf::from(props.save_path.get())),
+    )
+}
+fn start_harness(config: AppConfig, width: f32) -> (Headless, tempfile::TempDir, PathBuf) {
+    start_observed(config, width, |_, _| {})
+}
+fn start_observed(
+    mut config: AppConfig,
+    width: f32,
+    observer: impl FnMut(&str, &nsh_core::MountBatch) + Send + 'static,
+) -> (Headless, tempfile::TempDir, PathBuf) {
+    config.normalize();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    ghostie_core::save_config_to(&config, &path).unwrap();
+    let captured = path.to_string_lossy().to_string();
+    let mut engine = EngineConfig::new(Root::new::<Harness>(move || HarnessProps {
+        load_path: captured.clone().into(),
+        save_path: captured.clone().into(),
+    }));
+    engine.viewport = size(px(width), px(660.0));
+    engine.environment.os = Os::MacOs;
+    engine.environment.idiom = Idiom::Desktop;
+    engine.environment.window = engine.viewport;
+    let mut app = Headless::start(engine).unwrap();
+    app.observe(observer);
+    app.first_render().unwrap();
+    (app, directory, path)
+}
+fn english() -> AppConfig {
+    AppConfig {
+        language: LanguagePreference::En,
+        ..AppConfig::fresh()
+    }
+}
+fn png(path: &Path) -> Vec<u8> {
+    let bytes = ghostie_core::encode_png_rgba(2, 2, &[128; 16]).unwrap();
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+fn choose(app: &mut Headless, selector: &str, option: &str) {
+    app.press(selector).unwrap();
+    app.press(option).unwrap();
+}
+
+#[test]
+fn full_flow_at_both_widths_preserves_source_and_protects_existing_output() {
+    for width in [420.0, 580.0] {
+        let snapshot = std::sync::Arc::new(std::sync::Mutex::new(LayoutSnapshot::default()));
+        let observed = snapshot.clone();
+        let (mut app, dir, _) = start_observed(english(), width, move |_, batch| {
+            observed.lock().unwrap().apply(batch)
+        });
+        let source = dir.path().join("幽灵 100%.png");
+        let original = png(&source);
+        app.wait_for("id:drop-zone").unwrap();
+        app.on_pick_paths(vec![source.clone(), source.clone()])
+            .unwrap();
+        app.press("id:drop-zone").unwrap();
+        app.wait_until("import finished", Duration::from_secs(5), |s| {
+            s.enabled("id:primary-go") == Ok(true)
+        })
+        .unwrap();
+        assert_eq!(app.screen().count("text:幽灵 100%.png").unwrap(), 1);
+        {
+            let layout = snapshot.lock().unwrap();
+            let list = layout.bounds("file-list");
+            let row = layout.bounds("file-row-1");
+            let output = layout.bounds("quick-save-bar");
+            assert_eq!(
+                (list.origin.x.0, list.origin.y.0, list.size.width.0),
+                (16.0, 40.0, width - 32.0)
+            );
+            assert!(
+                row.size.height.0 >= 52.0 && row.size.height.0 <= 58.0,
+                "{row:?}"
+            );
+            assert!(
+                output.origin.y.0 + output.size.height.0 <= 588.5,
+                "{output:?}"
+            );
+        }
+        app.press("id:primary-go").unwrap();
+        app.wait_for("id:recompress").unwrap();
+        assert!(dir.path().join("幽灵 100%-min.png").exists());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        app.press("id:recompress").unwrap();
+        app.wait_for("id:recompress").unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        app.press("id:clear").unwrap();
+        app.wait_for("Drop images or folders here").unwrap();
+    }
+}
+#[test]
+fn all_settings_sections_reopen_and_localize_at_desktop_sizes() {
+    for width in [420.0, 580.0] {
+        for language in [LanguagePreference::En, LanguagePreference::ZhCn] {
+            for theme in [ThemePreference::Light, ThemePreference::Dark] {
+                let zh = language == LanguagePreference::ZhCn;
+                let mut config = english();
+                config.language = language;
+                config.theme = theme;
+                let (mut app, _dir, _) = start_harness(config, width);
+                app.press("id:open-settings").unwrap();
+                app.wait_for("id:resize-width").unwrap();
+                app.press(if zh { "通用" } else { "General" }).unwrap();
+                app.wait_for("id:lang-zh").unwrap();
+                app.press("id:settings-compression").unwrap();
+                app.wait_for(if zh { "新建预设" } else { "New Preset" })
+                    .unwrap();
+                app.press_key("escape").unwrap();
+                app.wait_for(if zh {
+                    "拖入图片或文件夹"
+                } else {
+                    "Drop images or folders here"
+                })
+                .unwrap();
+                app.press("id:open-settings").unwrap();
+                app.wait_for("id:resize-width").unwrap();
+            }
+        }
+    }
+}
+#[test]
+fn parameters_persist_after_closing_settings_and_keep_independent_qualities() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1920").unwrap();
+    app.clear("id:resize-height").unwrap();
+    app.type_text("id:resize-height", "abc").unwrap();
+    app.wait_for("Enter a whole number from 0 to 999999")
+        .unwrap();
+    app.clear("id:resize-height").unwrap();
+    app.type_text("id:resize-height", "1080").unwrap();
+    app.press("id:close-settings").unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.wait_until("settings saved", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path)
+            .active()
+            .options
+            .resize_width
+            == 1920
+    })
+    .unwrap();
+    let config = ghostie_core::load_config_from(&path);
+    let o = &config.active().options;
+    assert_eq!((o.resize_width, o.resize_height), (1920, 1080));
+    assert_eq!(
+        (o.jpeg_quality, o.webp_quality, o.avif_quality),
+        (92, 82, 68)
+    );
+}
+#[test]
+fn presets_create_rename_select_reset_delete_and_protect_builtin() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.press("id:add-preset").unwrap();
+    app.wait_for("id:preset-name").unwrap();
+    app.clear("id:preset-name").unwrap();
+    app.type_text("id:preset-name", "我的照片").unwrap();
+    app.submit("id:preset-name").unwrap();
+    app.wait_for("我的照片").unwrap();
+    app.wait_until("preset saved", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path)
+            .presets
+            .iter()
+            .any(|p| p.name == "我的照片")
+    })
+    .unwrap();
+    app.press("id:preset-tab-default").unwrap();
+    assert!(!app.screen().enabled("id:delete-preset").unwrap());
+    let custom = ghostie_core::load_config_from(&path)
+        .presets
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    app.press(&format!("id:preset-tab-{custom}")).unwrap();
+    app.press("id:delete-preset").unwrap();
+    app.wait_for_gone("我的照片", Duration::from_secs(2))
+        .unwrap();
+}
+#[test]
+fn cancel_overwrite_at_settings_and_batch_preserves_original() {
+    let mut config = english();
+    config.active_mut().options.add_suffix = false;
+    let (mut app, dir, _) = start_harness(config, 580.0);
+    let source = dir.path().join("protected.png");
+    let original = png(&source);
+    app.on_dialog(|_| DialogAnswer::Press("Cancel".into()));
+    app.on_pick_paths(vec![source.clone()]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("Replacement cancelled; safe suffix restored")
+        .unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    app.press("id:primary-go").unwrap();
+    app.wait_for("id:recompress").unwrap();
+    assert!(dir.path().join("protected-min.png").exists());
+}
+#[test]
+fn theme_language_and_output_format_follow_selected_values() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.press("General").unwrap();
+    app.press("id:theme-dark").unwrap();
+    app.press("id:lang-zh").unwrap();
+    app.wait_for("幽灵压图 (Ghostie) · 本地图片压缩与优化工具")
+        .unwrap();
+    app.press("压缩与输出").unwrap();
+    choose(&mut app, "id:output-format", "text:WebP");
+    app.press("id:close-settings").unwrap();
+    app.wait_until("preferences saved", Duration::from_secs(3), |_| {
+        let c = ghostie_core::load_config_from(&path);
+        c.theme == ThemePreference::Dark
+            && c.language == LanguagePreference::ZhCn
+            && c.active().options.output_format == ghostie_core::OutputFormat::Webp
+    })
+    .unwrap();
+}
+#[test]
+fn retry_rules_do_not_reencode_overwritten_originals_or_expand_replacement_scope() {
+    let mut m = Model::new(english());
+    let ids = m.accept(vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+    let outcome = ghostie_core::OptimizeOutcome {
+        output: ids[0].1.clone(),
+        original_size: 100,
+        new_size: 80,
+        width: 1,
+        height: 1,
+        kept_original: false,
+        action: ghostie_core::OutcomeAction::Optimized,
+    };
+    m.rows[0].status = Status::Done(outcome);
+    m.rows[1].status = Status::Cancelled;
+    let items = m.batch_items(true);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, ids[1].0);
+    assert!(items[0].replace_ok.is_none());
+    m.event(JobEvent::Cancelled { id: 999 });
+    m.disconnected();
+    assert!(matches!(m.rows[1].status, Status::Failed(_)));
+}
+#[test]
+fn clipboard_bitmap_uses_safe_local_destination_without_clobbering() {
+    use base64::Engine as _;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = ghostie_core::encode_png_rgba(2, 2, &[255; 16]).unwrap();
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    );
+    let options = OptimizeOptions {
+        save_mode: ghostie_core::SaveMode::Custom,
+        custom_directory: dir.path().to_string_lossy().into_owned(),
+        ..OptimizeOptions::default()
+    };
+    let path = jobs::save_clipboard(&uri, &options, 1, 1).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(ghostie_core::probe_image(&path).width, Some(2));
+    assert!(jobs::save_clipboard(&uri, &options, 1, 1).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert!(jobs::save_clipboard("https://example.com/image.png", &options, 2, 1).is_err());
+}
+#[test]
+fn dimension_validation_and_builtin_preset_rules_are_framework_independent() {
+    assert_eq!(model::dimension(""), Some(0));
+    assert_eq!(model::dimension("1920"), Some(1920));
+    assert_eq!(model::dimension("9999999"), None);
+    assert_eq!(model::dimension("-2"), None);
+    let mut m = Model::new(english());
+    m.rename("default", "bad");
+    m.delete_preset("default");
+    assert_eq!(m.config.active().id, "default");
+    assert_ne!(m.config.active().name, "bad");
+    m.config.active_mut().options.webp_quality = 33;
+    m.reset("default");
+    assert_eq!(m.options().webp_quality, 82);
+}
+
+#[test]
+fn setting_that_would_overwrite_asks_and_cancel_restores_safe_options() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.on_dialog(|_| DialogAnswer::Press("Cancel".into()));
+    app.press("id:open-settings").unwrap();
+    app.press("id:suffix-enabled").unwrap();
+    app.wait_until("safe suffix restored", Duration::from_secs(3), |s| {
+        s.accessibility_state("id:suffix-enabled")
+            .ok()
+            .is_some_and(|a| a.checked == Some(nsh_core::Checked::True))
+    })
+    .unwrap();
+    app.press("id:close-settings").unwrap();
+    app.wait_until("safe settings persisted", Duration::from_secs(3), |_| {
+        let c = ghostie_core::load_config_from(&path);
+        c.active().options.add_suffix && !model::would_overwrite(&c.active().options)
+    })
+    .unwrap();
+}
+#[test]
+fn save_failures_remain_visible_after_settings_close() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    app.press("id:open-settings").unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1280").unwrap();
+    app.press("id:close-settings").unwrap();
+    app.wait_for("text:/^Could not save settings:/").unwrap();
+}
+#[test]
+fn switching_presets_refreshes_editors_without_modifying_other_presets() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1234").unwrap();
+    app.press("id:preset-tab-web").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:resize-width").unwrap(),
+        Some("1920")
+    );
+    app.press("id:preset-tab-default").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:resize-width").unwrap(),
+        Some("1234")
+    );
+    app.press("id:close-settings").unwrap();
+    app.wait_until("both presets intact", Duration::from_secs(3), |_| {
+        let c = ghostie_core::load_config_from(&path);
+        c.presets
+            .iter()
+            .any(|p| p.id == "default" && p.options.resize_width == 1234)
+            && c.presets
+                .iter()
+                .any(|p| p.id == "web" && p.options.resize_width == 1920)
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_menu_blocks_background_shortcuts_and_escape_closes_it_first() {
+    let (mut app, dir, _) = start_harness(english(), 580.0);
+    let source = dir.path().join("menu.png");
+    let original = png(&source);
+    app.on_pick_paths(vec![source.clone()]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:open-settings").unwrap();
+    app.press("id:output-format").unwrap();
+    app.press_key("mod+enter").unwrap();
+    assert!(!dir.path().join("menu-min.png").exists());
+    app.press_key("escape").unwrap();
+    assert!(app.screen().matches("id:settings-sheet").unwrap());
+    app.press_key("escape").unwrap();
+    assert!(app.screen().shows("Queued"));
+    app.press("id:primary-go").unwrap();
+    app.wait_for("id:recompress").unwrap();
+    assert_eq!(std::fs::read(source).unwrap(), original);
+}
+#[test]
+fn escape_cancels_preset_rename_before_closing_settings() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.press("id:add-preset").unwrap();
+    app.clear("id:preset-name").unwrap();
+    app.type_text("id:preset-name", "discard this name")
+        .unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:preset-name", Duration::from_secs(2))
+        .unwrap();
+    assert!(app.screen().shows("New Preset"));
+    app.wait_until("name unchanged", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path)
+            .presets
+            .last()
+            .is_some_and(|p| p.name == "New preset")
+    })
+    .unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("Drop images or folders here").unwrap();
+}
+
+#[test]
+fn switching_settings_category_commits_a_preset_name() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.press("id:add-preset").unwrap();
+    app.clear("id:preset-name").unwrap();
+    app.type_text("id:preset-name", "Save on blur").unwrap();
+    app.press("General").unwrap();
+    app.wait_until("name saved on navigation", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path)
+            .presets
+            .last()
+            .is_some_and(|p| p.name == "Save on blur")
+    })
+    .unwrap();
+}
+
+// Inspect native mount output, so layout regressions fail even when every
+// control remains discoverable to the accessibility-driven headless driver.
+#[derive(Default)]
+struct LayoutSnapshot {
+    ids: std::collections::HashMap<String, nsh_core::NodeId>,
+    frames: std::collections::HashMap<nsh_core::NodeId, nsh_core::Bounds<nsh_core::Points>>,
+    parents: std::collections::HashMap<nsh_core::NodeId, nsh_core::NodeId>,
+    styles: std::collections::HashMap<nsh_core::NodeId, nsh_core::ViewStyle>,
+}
+impl LayoutSnapshot {
+    fn apply(&mut self, batch: &nsh_core::MountBatch) {
+        use nsh_core::MountItem;
+        for item in &batch.items {
+            match item {
+                MountItem::ViewProps { id, props } => {
+                    if let Some(name) = &props.test_id {
+                        self.ids.insert(name.to_string(), *id);
+                    }
+                }
+                MountItem::Frame { id, frame } => {
+                    self.frames.insert(*id, *frame);
+                }
+                MountItem::Insert { parent, child, .. } => {
+                    self.parents.insert(*child, *parent);
+                }
+                MountItem::ViewStyle { id, style } => {
+                    self.styles.insert(*id, *style.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    fn bounds(&self, name: &str) -> nsh_core::Bounds<nsh_core::Points> {
+        let id = self.ids[name];
+        let mut frame = self.frames[&id];
+        let mut parent = self.parents.get(&id);
+        while let Some(id) = parent {
+            if let Some(ancestor) = self.frames.get(id) {
+                frame.origin.x.0 += ancestor.origin.x.0;
+                frame.origin.y.0 += ancestor.origin.y.0;
+            }
+            parent = self.parents.get(id);
+        }
+        frame
+    }
+    fn style(&self, name: &str) -> &nsh_core::ViewStyle {
+        &self.styles[&self.ids[name]]
+    }
+}
+#[test]
+fn original_main_layout_has_compact_header_fixed_footer_and_original_palette() {
+    for width in [420.0, 580.0] {
+        for dark in [false, true] {
+            let snapshot = std::sync::Arc::new(std::sync::Mutex::new(LayoutSnapshot::default()));
+            let observed = snapshot.clone();
+            let mut config = english();
+            config.theme = if dark {
+                ThemePreference::Dark
+            } else {
+                ThemePreference::Light
+            };
+            let (app, _dir, _) = start_observed(config, width, move |_, batch| {
+                observed.lock().unwrap().apply(batch)
+            });
+            let snapshot = snapshot.lock().unwrap();
+            let root = snapshot.bounds("ghostie-root");
+            let header = snapshot.bounds("main-header");
+            let footer = snapshot.bounds("main-footer");
+            let drop = snapshot.bounds("drop-zone");
+            let modes = snapshot.bounds("mode-selector");
+            let output = snapshot.bounds("quick-save-bar");
+            assert_eq!((root.size.width.0, root.size.height.0), (width, 660.0));
+            assert_eq!((header.origin.y.0, header.size.height.0), (0.0, 32.0));
+            assert_eq!((footer.origin.y.0, footer.size.height.0), (596.0, 64.0));
+            assert_eq!(
+                (drop.origin.x.0, drop.origin.y.0, drop.size.width.0),
+                (16.0, 40.0, width - 32.0)
+            );
+            assert!(drop.size.height.0 >= 210.0, "{drop:?}");
+            assert!((modes.origin.y.0 - drop.origin.y.0 - drop.size.height.0 - 10.0).abs() < 1.0);
+            assert!(
+                (output.origin.y.0 - modes.origin.y.0 - modes.size.height.0 - 10.0).abs() < 1.0
+            );
+            assert!(
+                output.origin.y.0 + output.size.height.0 <= 588.5,
+                "{output:?}"
+            );
+            let (background, card, drop_background) = if dark {
+                (0x161918, 0x222624, 0x1C2420)
+            } else {
+                (0xF4F5F2, 0xFFFFFF, 0xF3F8F5)
+            };
+            assert_eq!(
+                snapshot.style("ghostie-root").background_color.0,
+                (background << 8) | 255
+            );
+            assert_eq!(
+                snapshot.style("main-footer").background_color.0,
+                (card << 8) | 255
+            );
+            let drop_style = snapshot.style("drop-zone");
+            assert_eq!(drop_style.background_color.0, (drop_background << 8) | 255);
+            assert_eq!(drop_style.border_radius.0, 16.0);
+            assert_eq!(drop_style.borders.style, nsh_core::BorderStyle::Dashed);
+            assert_eq!(app.screen().count("id:output-format").unwrap(), 0);
+            assert_eq!(app.screen().count("id:mode-default").unwrap(), 1);
+            assert_eq!(app.screen().count("id:mode-extreme").unwrap(), 1);
+            assert_eq!(app.screen().count("id:mode-web").unwrap(), 1);
+            assert!(!app.screen().shows("Ghostie"));
+        }
+    }
+}
+#[test]
+fn original_settings_keep_presets_inline_and_show_only_current_lossy_quality() {
+    let (mut app, _dir, _) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    assert_eq!(app.screen().count("id:main-header").unwrap(), 0);
+    assert_eq!(
+        app.screen()
+            .count("id:settings-navigation >> role:button")
+            .unwrap(),
+        2
+    );
+    assert_eq!(app.screen().count("id:preset-bar").unwrap(), 1);
+    assert_eq!(app.screen().count("id:quality").unwrap(), 0);
+    for format in ["JPEG", "WebP", "AVIF"] {
+        choose(&mut app, "id:output-format", &format!("text:{format}"));
+        assert_eq!(app.screen().count("id:quality").unwrap(), 1);
+    }
+    choose(&mut app, "id:output-format", "text:PNG");
+    assert_eq!(app.screen().count("id:quality").unwrap(), 0);
+    app.press("id:settings-general").unwrap();
+    assert_eq!(
+        app.screen().count("id:appearance-language-card").unwrap(),
+        1
+    );
+    assert_eq!(app.screen().count("id:preset-bar").unwrap(), 0);
+}

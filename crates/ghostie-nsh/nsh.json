@@ -1,0 +1,8 @@
+{
+  "name": "Ghostie NSH Preview",
+  "id": "com.ghostie.nsh-preview",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}

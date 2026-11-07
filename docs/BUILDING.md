@@ -67,3 +67,27 @@ cp .env.example .env   # 填入 APPLE_SIGNING_IDENTITY
 - 开发配置把 GPUI 相关 crate 设为 `opt-level = 3`，否则 debug 版窗口会非常卡。
 - Linux 需要真实可用的 Vulkan 设备，只安装 `libvulkan1` 不够。`fonts-noto-cjk` 用于显示中文界面。
 - 测试覆盖：预设与配置、输出路径、PNG 无损像素对比、四种输出编码、异常图片、超大尺寸、同名输出冲突、并发原子写入、取消任务，以及 GPUI 界面交互。
+
+## NSH 候选应用
+
+NSH 应用暂为独立 workspace，**不进入正式发布**，macOS 最低 14.0。沿用原 GPUI 样式的界面与功能已接通；实施状态和未验收项目见 [NSH 实施记录](NSH_PROGRESS.md)。
+
+```bash
+cargo fmt --manifest-path crates/ghostie-nsh/Cargo.toml --all -- --check
+cargo clippy --manifest-path crates/ghostie-nsh/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path crates/ghostie-nsh/Cargo.toml --locked
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo run --manifest-path crates/ghostie-nsh/Cargo.toml --locked
+```
+
+默认使用系统配置目录下的 `ghostie-nsh-preview/config.json`。需要对照旧设置时先复制配置，再用 `GHOSTIE_NSH_CONFIG=/绝对路径/测试配置.json` 指向副本。候选支持全部参数、预设、外观和语言设置，并自动保存到候选配置文件。
+
+NSH CLI 固定 0.4.0，资源打包命令：
+
+```bash
+bash scripts/package-nsh-macos.sh
+# 若 nsh 不在 PATH：NSH_BIN=/绝对路径/nsh bash scripts/package-nsh-macos.sh
+# 在 Windows 主机执行：
+nsh package crates/ghostie-nsh --target windows --out dist/nsh-preview --icon assets/icon.png
+```
+
+macOS 包装脚本由 NSH 生成资源包，再用候选自身锁文件构建的 Rust 入口替换默认宿主，确保打包版与源码运行都使用原来的 580×660 窗口。脚本复用仓库的 ICNS，避开本机 NSH 图标转换错误，附带应用和 Lucide 图标许可证，并验证签名和图片资源。CLI 的中间构建仍会生成单独锁文件；以上命令生成独立候选包，正式发布流程仍待平台验收后切换。候选检查工作流为 `Check NSH preview`，支持手动运行；当前不上传安装包、不发布 Release。真实安装包与跨平台交互验收仍需单独完成。

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/ghostie-core", "crates/ghostie"]
+# Keep the NSH candidate and its dependency lock separate from releases.
+exclude = ["crates/ghostie-nsh"]
 
 [workspace.package]
 version = "0.1.0"

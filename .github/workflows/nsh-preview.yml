@@ -1,0 +1,76 @@
+name: Check NSH preview
+
+on:
+  pull_request:
+    paths:
+      - 'crates/ghostie-nsh/**'
+      - 'crates/ghostie-core/**'
+      - 'crates/ghostie/src/i18n.rs'
+      - '.github/workflows/nsh-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: NSH / ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            rust: stable
+          - name: macOS Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            rust: stable
+          - name: Windows x64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            rust: stable
+          - name: Linux GTK
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            rust: stable
+          - name: Rust 1.92 compatibility
+            os: macos-15
+            target: aarch64-apple-darwin
+            rust: '1.92.0'
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libfontconfig1-dev nasm
+      - name: Install toolchain
+        shell: bash
+        run: |
+          rustup toolchain install '${{ matrix.rust }}' --profile minimal --component rustfmt,clippy
+          rustup override set '${{ matrix.rust }}'
+          rustup target add '${{ matrix.target }}'
+      - name: Configure Windows runtime
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ghostie-nsh
+          key: nsh-preview-${{ matrix.target }}-${{ matrix.rust }}
+      - name: Format
+        run: cargo fmt --manifest-path crates/ghostie-nsh/Cargo.toml --all -- --check
+      - name: Clippy
+        run: cargo clippy --manifest-path crates/ghostie-nsh/Cargo.toml --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+      - name: Candidate tests
+        run: cargo test --manifest-path crates/ghostie-nsh/Cargo.toml --locked --target ${{ matrix.target }}
+      - name: Existing core regressions
+        run: cargo test -p ghostie-core --locked --target ${{ matrix.target }}
+      - name: Build candidate
+        run: cargo build --manifest-path crates/ghostie-nsh/Cargo.toml --release --locked --target ${{ matrix.target }}
+# Deliberately no release/tag publishing. Native package and manual acceptance
+# results are tracked in docs/NSH_PROGRESS.md, separately from these checks.
