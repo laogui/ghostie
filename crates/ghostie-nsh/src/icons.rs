@@ -1,8 +1,10 @@
 //! The same Lucide SVGs used by the original GPUI UI (ISC license in assets/icons).
 use crate::palette::{palette, Palette};
+use nsh_core::element::Image;
 use nsh_core::prelude::*;
-pub fn icon(name: &'static str, edge: f32, color: fn(Palette) -> u32) -> impl IntoElement {
+pub fn icon(name: &'static str, edge: f32, color: fn(Palette) -> u32) -> Image {
     let source = match name {
+        "check" => include_str!("../assets/icons/check.svg"),
         "settings" => include_str!("../assets/icons/settings.svg"),
         "image-plus" => include_str!("../assets/icons/image-plus.svg"),
         "plus" => include_str!("../assets/icons/plus.svg"),

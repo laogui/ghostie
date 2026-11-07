@@ -15,9 +15,9 @@ pub fn strings(ui: Ui) -> &'static UiStrings {
 }
 pub fn card() -> View {
     view()
-        .px(px(12.0))
-        .py(px(10.0))
-        .gap(px(6.0))
+        .px(px(16.0))
+        .py(px(12.0))
+        .gap(px(8.0))
         .rounded(px(12.0))
         .border_1()
         .border_color(move || rgb(palette().border))
@@ -58,10 +58,10 @@ pub fn button(
         .flex_row_reverse()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
-        .h(px(28.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
+        .gap(px(8.0))
+        .h(px(32.0))
+        .px(px(12.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(move || rgb(palette().border))
         .bg(move || rgb(palette().card))
@@ -107,13 +107,13 @@ pub fn parameter(
     view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(icon(name, 16.0, |p| p.muted))
         .child(label(ui, title).font_weight(FontWeight::MEDIUM))
         .child(
             view()
-                .w(px(18.0))
-                .h(px(18.0))
+                .w(px(16.0))
+                .h(px(16.0))
                 .items_center()
                 .justify_center()
                 .tooltip(
@@ -126,7 +126,7 @@ pub fn parameter(
                         .rounded(px(6.0))
                         .child(label(ui, help)),
                 )
-                .child(icon("circle-question-mark", 12.0, |p| p.muted)),
+                .child(icon("circle-question-mark", 16.0, |p| p.muted)),
         )
 }
 pub fn segment(
@@ -145,8 +145,8 @@ pub fn segment(
         .identified(id)
         .disabled(move || ui.locked())
         .selected(move || selected())
-        .px(px(10.0))
-        .py(px(6.0))
+        .px(px(12.0))
+        .py(px(8.0))
         .rounded(px(8.0))
         .justify_center()
         .items_center()
@@ -197,10 +197,10 @@ pub fn small_segment(
     selected: impl Fn() -> bool + 'static,
     f: impl Fn() + 'static,
 ) -> ButtonElement {
-    segment(ui, id, text_value, selected, true, f)
+    segment(ui, id, text_value, selected, false, f)
         .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
+        .py(px(4.0))
+        .rounded(px(8.0))
 }
 pub fn select(
     ui: Ui,
@@ -225,12 +225,14 @@ pub fn select(
         .trigger(
             view()
                 .test_id(id)
-                .h(px(28.0))
-                .px(px(8.0))
+                .min_w(px(172.0))
+                .h(px(32.0))
+                .px(px(12.0))
                 .flex_row()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .items_center()
-                .rounded(px(6.0))
+                .justify_between()
+                .rounded(px(8.0))
                 .border_1()
                 .border_color(move || rgb(palette().border))
                 .bg(move || rgb(palette().card))
@@ -245,11 +247,12 @@ pub fn select(
                     })
                     .text_size(px(14.0))
                     .truncate(),
-                ),
+                )
+                .child(icon("chevron-down", 16.0, |p| p.muted)),
         )
-        .popup_class("bg-popover border border-border rounded-lg shadow-md p-1")
+        .popup_class("bg-popover border border-border rounded-lg shadow-md py-1")
         .item_class(
-            "px-2 py-1 rounded-md text-sm text-popover-foreground hover:bg-accent focus:bg-accent",
+            "px-3 py-2 whitespace-nowrap rounded-md text-sm text-popover-foreground hover:bg-accent focus:bg-accent",
         )
         .on_change(move |v: &Option<SharedString>| {
             if let Some(v) = v {
@@ -264,11 +267,37 @@ pub fn rail(
     get: fn(&OptimizeOptions) -> u8,
     set: fn(&mut OptimizeOptions, u8),
 ) -> impl IntoElement {
-    nsh_base::slider().identified(id).accessibility_label(move||Some(if id=="png-level"{strings(ui).compression_level_title}else{strings(ui).quality_title}.into()))
-        .disabled(move||ui.locked()).min(1.0).max(max).step(1.0).value(move||Some(SliderValue::Single(ui.state.with(|m|f64::from(get(m.options()))))))
-        .h(px(20.0)).track_class("h-1 rounded-full bg-muted").indicator_class("h-1 rounded-full bg-primary")
-        .thumb_class("w-4 h-4 rounded-full bg-background border-2 border-primary focus:ring-2 focus:ring-ring")
-        .on_change(move|v:&SliderValue|{let v=v.start().round()as u8;ui.edit(move|o|set(o,v),true);})
+    nsh_base::slider()
+        .identified(id)
+        .accessibility_label(move || {
+            Some(
+                if id == "png-level" {
+                    strings(ui).compression_level_title
+                } else {
+                    strings(ui).quality_title
+                }
+                .into(),
+            )
+        })
+        .disabled(move || ui.locked())
+        .min(1.0)
+        .max(max)
+        .step(1.0)
+        .value(move || {
+            Some(SliderValue::Single(
+                ui.state.with(|m| f64::from(get(m.options()))),
+            ))
+        })
+        .h(px(20.0))
+        .track_class("h-1 rounded-full bg-muted")
+        .indicator_class("h-1 rounded-full bg-primary")
+        .thumb_class(
+            "w-4 h-4 rounded-full bg-card border-2 border-primary focus:ring-2 focus:ring-ring",
+        )
+        .on_change(move |v: &SliderValue| {
+            let v = v.start().round() as u8;
+            ui.edit(move |o| set(o, v), true);
+        })
 }
 pub fn switch(
     ui: Ui,
@@ -309,9 +338,12 @@ pub fn checkbox(
         )
         .indicator(dynamic(move || {
             if ui.state.with(|m| get(m.options())) {
-                text("✓")
-                    .text_size(px(12.0))
-                    .text_color(rgb(0xffffff))
+                view()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .items_center()
+                    .justify_center()
+                    .child(icon("check", 12.0, |_| 0xffffff))
                     .into_element()
             } else {
                 view().hidden().into_element()
@@ -351,7 +383,12 @@ impl Field {
         }
     }
 }
-pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
+pub fn input(
+    ui: Ui,
+    id: &'static str,
+    field: Field,
+    active: fn(&OptimizeOptions) -> bool,
+) -> impl IntoElement {
     let buffer = signal(untracked(|| ui.state.with(|m| field.value(m.options()))));
     let valid = signal(true);
     let epoch = computed(move || {
@@ -373,20 +410,33 @@ pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
                 .value(buffer)
                 .on_composition_change(move |event: &Composition| ui.composing.set(event.composing))
                 .on_blur(move || ui.composing.set(false))
-                .disabled(move || ui.locked())
-                .h(px(30.0))
+                .disabled(move || ui.locked() || !ui.state.with(|m| active(m.options())))
+                .h(px(32.0))
                 .text_size(px(14.0))
                 .px(px(8.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .border_1()
                 .border_color(move || {
-                    if valid.get() {
-                        rgb(palette().border)
-                    } else {
+                    if !valid.get() {
                         rgb(palette().danger)
+                    } else {
+                        rgb(palette().border)
                     }
                 })
-                .bg(move || rgb(palette().card))
+                .text_color(move || {
+                    rgb(if ui.state.with(|m| active(m.options())) {
+                        palette().text
+                    } else {
+                        palette().muted
+                    })
+                })
+                .bg(move || {
+                    rgb(if ui.state.with(|m| active(m.options())) {
+                        palette().card
+                    } else {
+                        palette().track
+                    })
+                })
                 .on_change(move |text: &str| {
                     buffer.set(text.to_owned());
                     let value = text.to_owned();

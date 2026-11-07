@@ -1,4 +1,5 @@
-//! Original GPUI palette, kept unchanged during the NSH migration.
+//! Ghostie's green on a warm gray ramp. Surfaces stay neutral; the accent
+//! marks a choice or a finished size, and text on a dark accent fill is ink.
 use nsh_core::prelude::dark;
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -33,10 +34,10 @@ impl Palette {
                 accent_hover: 0x36CC89,
                 accent_soft: 0x1A3328,
                 primary_disabled_bg: 0x28302C,
-                primary_disabled_text: 0x677069,
+                primary_disabled_text: 0xB4BDB3,
                 drop_bg: 0x1C2420,
                 drop_border: 0x3C4A42,
-                track: 0x2C312E,
+                track: 0x3A413C,
                 warn: 0xE09A4A,
                 danger: 0xF07178,
                 row_line: 0x2A2F2C,
@@ -52,10 +53,10 @@ impl Palette {
                 accent_hover: 0x18633E,
                 accent_soft: 0xE7F3EC,
                 primary_disabled_bg: 0xE2E7E3,
-                primary_disabled_text: 0x97A098,
+                primary_disabled_text: 0x5C665C,
                 drop_bg: 0xF3F8F5,
                 drop_border: 0xC5D5CC,
-                track: 0xECEEEA,
+                track: 0xD7DDD6,
                 warn: 0xC4552A,
                 danger: 0xC4473A,
                 row_line: 0xEEF0EC,
@@ -66,4 +67,14 @@ impl Palette {
 
 pub fn palette() -> Palette {
     Palette::new(dark())
+}
+
+/// Ink for a label drawn on the accent fill. The dark accent is too bright
+/// for white type.
+pub fn on_accent() -> u32 {
+    if dark() {
+        0x161918
+    } else {
+        0xFFFFFF
+    }
 }

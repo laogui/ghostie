@@ -155,45 +155,47 @@ fn main_window(ui: Ui) -> impl IntoElement {
         )
         .child(notice(ui))
         .child(
-            scroll()
-                .test_id("main-scroll")
-                .flex_1()
-                .min_h(px(0.0))
-                .child(
-                    view()
-                        .px(px(16.0))
-                        .py(px(8.0))
-                        .gap(px(10.0))
-                        .min_h(move || {
-                            px((window().height.0
-                                - 96.0
-                                - if ui.state.with(|m| m.message.is_empty()) {
-                                    0.0
+            view().flex_1().min_h(px(0.0)).overflow_hidden().child(
+                scroll()
+                    .test_id("main-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(
+                        view()
+                            .px(px(16.0))
+                            .py(px(8.0))
+                            .gap(px(10.0))
+                            .min_h(move || {
+                                px((window().height.0
+                                    - 96.0
+                                    - if ui.state.with(|m| m.message.is_empty()) {
+                                        0.0
+                                    } else {
+                                        22.0
+                                    })
+                                .max(0.0))
+                            })
+                            .child(dynamic(move || {
+                                if empty.get() {
+                                    drop_zone(ui).into_element()
                                 } else {
-                                    22.0
-                                })
-                            .max(0.0))
-                        })
-                        .child(dynamic(move || {
-                            if empty.get() {
-                                drop_zone(ui).into_element()
-                            } else {
-                                file_list(ui).into_element()
-                            }
-                        }))
-                        .child(dynamic(move || {
-                            if show_controls.get() {
-                                view()
-                                    .gap(px(10.0))
-                                    .flex_shrink_0()
-                                    .child(mode_selector(ui))
-                                    .child(quick_save(ui))
-                                    .into_element()
-                            } else {
-                                view().hidden().into_element()
-                            }
-                        })),
-                ),
+                                    file_list(ui).into_element()
+                                }
+                            }))
+                            .child(dynamic(move || {
+                                if show_controls.get() {
+                                    view()
+                                        .gap(px(10.0))
+                                        .flex_shrink_0()
+                                        .child(mode_selector(ui))
+                                        .child(quick_save(ui))
+                                        .into_element()
+                                } else {
+                                    view().hidden().into_element()
+                                }
+                            })),
+                    ),
+            ),
         )
         .child(footer(ui))
 }
@@ -223,7 +225,7 @@ fn drop_zone(ui: Ui) -> impl IntoElement {
                 .bg(move || rgb(palette().card))
                 .items_center()
                 .justify_center()
-                .child(icon("image-plus", 22.0, |p| p.accent)),
+                .child(icon("image-plus", 20.0, |p| p.accent)),
         )
         .child(
             label(ui, |s| s.drop_title)
@@ -245,24 +247,9 @@ fn drop_zone(ui: Ui) -> impl IntoElement {
             .text_color(move || rgb(palette().muted)),
         )
         .child(
-            view().flex_row().gap(px(6.0)).pt(px(4.0)).children(
-                ["PNG", "JPEG", "WebP", "GIF", "TIFF"]
-                    .into_iter()
-                    .map(|format| {
-                        view()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(move || rgb(palette().border))
-                            .bg(move || rgb(palette().card))
-                            .child(
-                                text(format)
-                                    .text_size(px(12.0))
-                                    .text_color(move || rgb(palette().muted)),
-                            )
-                    }),
-            ),
+            text("PNG  ·  JPEG  ·  WebP  ·  GIF  ·  TIFF")
+                .text_size(px(12.0))
+                .text_color(move || rgb(palette().muted)),
         )
 }
 fn mode_selector(ui: Ui) -> impl IntoElement {
@@ -287,8 +274,8 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                         .flex_1()
                         .flex_row()
                         .gap(px(4.0))
-                        .p(px(3.0))
-                        .rounded(px(10.0))
+                        .p(px(4.0))
+                        .rounded(px(8.0))
                         .bg(move || rgb(palette().track))
                         .children(["default", "extreme", "web"].into_iter().map(move |id| {
                             segment(
@@ -373,7 +360,7 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                                     .py(px(2.0))
                                     .rounded_full()
                                     .bg(move || rgb(palette().accent_soft))
-                                    .child(icon("pencil", 12.0, |p| p.accent))
+                                    .child(icon("pencil", 16.0, |p| p.accent))
                                     .child(
                                         hint(ui, |s| s.mode_customized_badge)
                                             .text_color(move || rgb(palette().accent)),
@@ -432,7 +419,7 @@ fn quick_save(ui: Ui) -> impl IntoElement {
                 .child(
                     hint(ui, |s| s.change_save_settings).text_color(move || rgb(palette().accent)),
                 )
-                .child(icon("chevron-right", 12.0, |p| p.accent)),
+                .child(icon("chevron-right", 16.0, |p| p.accent)),
         )
 }
 fn file_list(ui: Ui) -> impl IntoElement {
@@ -483,7 +470,7 @@ fn file_list(ui: Ui) -> impl IntoElement {
                             button(ui, "add-more", |s| s.add_files, move || ui.pick(false))
                                 .h(px(24.0))
                                 .border(px(0.0))
-                                .child(icon("plus", 12.0, |p| p.muted)),
+                                .child(icon("plus", 16.0, |p| p.muted)),
                         )
                         .child(
                             button(ui, "paste", |s| s.paste, move || ui.paste())
@@ -563,17 +550,7 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                             .w(px(36.0))
                             .h(px(36.0))
                             .rounded(px(8.0))
-                            .bg(move || {
-                                rgb(match row.get().format.as_str() {
-                                    "JPEG" => 0xE08A3C,
-                                    "WebP" => 0x3C7CA8,
-                                    "GIF" => 0x8A6BB8,
-                                    "BMP" => 0x7D8480,
-                                    "TIFF" => 0x3C8A86,
-                                    "AVIF" => 0xC45A78,
-                                    _ => palette().accent,
-                                })
-                            })
+                            .bg(move || rgb(palette().track))
                             .items_center()
                             .justify_center()
                             .child(
@@ -583,7 +560,7 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                                     r.format.chars().take(3).collect::<String>()
                                 })
                                 .text_size(px(12.0))
-                                .text_color(rgb(0xffffff)),
+                                .text_color(move || rgb(palette().text)),
                             )
                             .into_element(),
                     }
@@ -712,8 +689,10 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                         icon("circle-check", 16.0, |p| p.accent).into_element()
                     }
                     Status::Failed(_) => icon("circle-alert", 16.0, |p| p.danger).into_element(),
-                    Status::Running(_) => icon("loader-circle", 16.0, |p| p.accent).into_element(),
-                    _ => icon("minus", 16.0, |p| p.muted).into_element(),
+                    Status::Running(_) => icon("loader-circle", 16.0, |p| p.accent)
+                        .animate_spin()
+                        .into_element(),
+                    _ => view().w(px(16.0)).into_element(),
                 }))
                 .child(dynamic(move || {
                     if ui.state.with(|m| m.running) {
@@ -884,11 +863,12 @@ fn footer(ui: Ui) -> impl IntoElement {
                             if ui.state.with(|m| m.running) {
                                 icon("square", 16.0, |p| p.text).into_element()
                             } else if done.get() {
-                                icon("folder-open", 16.0, |_| 0xffffff).into_element()
+                                icon("folder-open", 16.0, |_| crate::palette::on_accent())
+                                    .into_element()
                             } else if ui.state.with(|m| m.rows.is_empty()) {
                                 icon("play", 16.0, |p| p.primary_disabled_text).into_element()
                             } else {
-                                icon("play", 16.0, |_| 0xffffff).into_element()
+                                icon("play", 16.0, |_| crate::palette::on_accent()).into_element()
                             }
                         }))
                         .child(
@@ -930,7 +910,7 @@ fn footer(ui: Ui) -> impl IntoElement {
                                     } else if m.running {
                                         palette().text
                                     } else {
-                                        0xffffff
+                                        crate::palette::on_accent()
                                     }
                                 }))
                             }),
@@ -954,88 +934,6 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
         .flex_1()
         .min_h(px(0.0))
         .bg(move || rgb(palette().bg))
-        .child(
-            view()
-                .test_id("settings-header")
-                .h(px(42.0))
-                .flex_shrink_0()
-                .px(px(16.0))
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(move || rgb(palette().border))
-                .bg(move || rgb(palette().card))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(icon("settings", 16.0, |p| p.text))
-                        .child(label(ui, |s| s.settings_title).font_weight(FontWeight::SEMIBOLD)),
-                )
-                .child(
-                    button(
-                        ui,
-                        "close-settings",
-                        |s| s.close_settings,
-                        move || ui.settings(false),
-                    )
-                    .disabled(false)
-                    .child(icon("x", 14.0, |p| p.muted)),
-                ),
-        )
-        .child(notice(ui))
-        .child(
-            view()
-                .test_id("settings-navigation")
-                .flex_row()
-                .flex_shrink_0()
-                .px(px(16.0))
-                .gap(px(20.0))
-                .bg(move || rgb(palette().card))
-                .border_b_1()
-                .border_color(move || rgb(palette().border))
-                .children(
-                    [
-                        (
-                            Section::Compression,
-                            "settings-compression",
-                            (|s: &UiStrings| s.settings_compression_output)
-                                as fn(&UiStrings) -> &'static str,
-                        ),
-                        (
-                            Section::General,
-                            "settings-general",
-                            (|s: &UiStrings| s.settings_general) as fn(&UiStrings) -> &'static str,
-                        ),
-                    ]
-                    .into_iter()
-                    .map(move |(value, id, pick)| {
-                        nsh_base::button()
-                            .identified(id)
-                            .py(px(10.0))
-                            .border_b(px(2.0))
-                            .border_color(move || {
-                                rgb(if ui.state.with(|m| m.section == value) {
-                                    palette().accent
-                                } else {
-                                    palette().card
-                                })
-                            })
-                            .on_press(move || ui.section(value))
-                            .child(label(ui, pick).font_weight(FontWeight::MEDIUM).text_color(
-                                move || {
-                                    rgb(if ui.state.with(|m| m.section == value) {
-                                        palette().accent
-                                    } else {
-                                        palette().muted
-                                    })
-                                },
-                            ))
-                    }),
-                ),
-        )
         .child(dynamic(move || {
             let current = section.get();
             let index = if current == Section::Compression {
@@ -1044,6 +942,8 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
                 1
             };
             let (x, y) = ui.scrolls.with(|p| p[index]);
+            // The scroll view paints past its siblings. Keep the chrome inside
+            // the scroller and sticky so it stays above the moving cards.
             scroll()
                 .test_id("settings-scroll")
                 .flex_1()
@@ -1052,35 +952,136 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
                 .on_scroll(move |e: &ScrollEvent| {
                     ui.scrolls.with(|p| p[index] = (e.offset.x.0, e.offset.y.0))
                 })
-                .child(view().px(px(16.0)).py(px(8.0)).gap(px(8.0)).child(
-                    if current == Section::Compression {
-                        compression(ui).into_element()
-                    } else {
-                        general(ui).into_element()
-                    },
-                ))
+                .child(
+                    view()
+                        .test_id("settings-header")
+                        .sticky()
+                        .top(px(0.0))
+                        .z_index(2)
+                        .w_full()
+                        .h(px(44.0))
+                        .flex_shrink_0()
+                        .px(px(16.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(move || rgb(palette().border))
+                        .bg(move || rgb(palette().card))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(icon("settings", 16.0, |p| p.text))
+                                .child(
+                                    label(ui, |s| s.settings_title)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                        .child(
+                            button(
+                                ui,
+                                "close-settings",
+                                |s| s.close_settings,
+                                move || ui.settings(false),
+                            )
+                            .disabled(false)
+                            .child(icon("x", 16.0, |p| p.muted)),
+                        ),
+                )
+                .child(
+                    view()
+                        .test_id("settings-navigation")
+                        .sticky()
+                        .top(px(44.0))
+                        .z_index(2)
+                        .w_full()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .px(px(16.0))
+                        .gap(px(16.0))
+                        .bg(move || rgb(palette().card))
+                        .border_b_1()
+                        .border_color(move || rgb(palette().border))
+                        .children(
+                            [
+                                (
+                                    Section::Compression,
+                                    "settings-compression",
+                                    (|s: &UiStrings| s.settings_compression_output)
+                                        as fn(&UiStrings) -> &'static str,
+                                ),
+                                (
+                                    Section::General,
+                                    "settings-general",
+                                    (|s: &UiStrings| s.settings_general)
+                                        as fn(&UiStrings) -> &'static str,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(move |(value, id, pick)| {
+                                nsh_base::button()
+                                    .identified(id)
+                                    .py(px(8.0))
+                                    .border_b(px(2.0))
+                                    .border_color(move || {
+                                        rgb(if ui.state.with(|m| m.section == value) {
+                                            palette().accent
+                                        } else {
+                                            palette().card
+                                        })
+                                    })
+                                    .on_press(move || ui.section(value))
+                                    .child(
+                                        label(ui, pick).font_weight(FontWeight::MEDIUM).text_color(
+                                            move || {
+                                                rgb(if ui.state.with(|m| m.section == value) {
+                                                    palette().accent
+                                                } else {
+                                                    palette().muted
+                                                })
+                                            },
+                                        ),
+                                    )
+                            }),
+                        ),
+                )
+                .child(notice(ui))
+                .child(
+                    view()
+                        .px(px(16.0))
+                        .pt(px(8.0))
+                        .pb(px(16.0))
+                        .gap(px(8.0))
+                        .child(if current == Section::Compression {
+                            compression(ui).into_element()
+                        } else {
+                            general(ui).into_element()
+                        }),
+                )
         }))
 }
 fn preset_bar(ui: Ui) -> impl IntoElement {
     view()
         .test_id("preset-bar")
-        .gap(px(6.0))
+        .gap(px(8.0))
         .flex_shrink_0()
         .child(label(ui, |s| s.presets_title).font_weight(FontWeight::MEDIUM))
         .child(
             view()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(12.0))
+                .gap(px(8.0))
                 .items_center()
                 .child(
                     view()
                         .test_id("preset-tabs")
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(2.0))
-                        .p(px(3.0))
-                        .rounded(px(10.0))
+                        .gap(px(4.0))
+                        .p(px(4.0))
+                        .rounded(px(8.0))
                         .bg(move || rgb(palette().track))
                         .child(each(
                             move || ui.state.with(|m| m.config.presets.clone()),
@@ -1100,11 +1101,11 @@ fn preset_bar(ui: Ui) -> impl IntoElement {
                                     ui.state.with(|m| m.config.active_preset_id == active_id)
                                 });
                                 view()
+                                    .h(px(32.0))
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(2.0))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
+                                    .gap(px(4.0))
+                                    .px(px(8.0))
                                     .rounded(px(8.0))
                                     .border_1()
                                     .border_color(move || {
@@ -1178,23 +1179,10 @@ fn preset_bar(ui: Ui) -> impl IntoElement {
                         move || ui.new_preset(),
                     )
                     .h(px(32.0))
-                    .child(icon("plus", 14.0, |p| p.text)),
+                    .child(icon("plus", 16.0, |p| p.text)),
                 ),
         )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(6.0))
-                .items_center()
-                .child(
-                    view()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(move || rgb(palette().accent)),
-                )
-                .child(hint(ui, |s| s.autosave_hint)),
-        )
+        .child(hint(ui, |s| s.autosave_hint))
 }
 fn rename_input(ui: Ui) -> impl IntoElement {
     let reference = element_ref();
@@ -1246,6 +1234,10 @@ fn compression(ui: Ui) -> impl IntoElement {
         .child(resize_card(ui))
         .child(advanced(ui))
         .child(preset_actions(ui))
+        // The header and tabs stick inside this scroller. A short tail lets
+        // the preset track scroll fully under the tab underline; more than
+        // this starts clipping the next card.
+        .child(view().h(px(8.0)).flex_shrink_0())
 }
 fn level_card(ui: Ui) -> impl IntoElement {
     card()
@@ -1394,8 +1386,8 @@ fn save_card(ui: Ui) -> impl IntoElement {
             view()
                 .flex_row()
                 .gap(px(4.0))
-                .p(px(3.0))
-                .rounded(px(10.0))
+                .p(px(4.0))
+                .rounded(px(8.0))
                 .bg(move || rgb(palette().track))
                 .child(
                     segment(
@@ -1403,7 +1395,7 @@ fn save_card(ui: Ui) -> impl IntoElement {
                         "save-original",
                         move || strings(ui).save_original_mode.into(),
                         move || !custom.get(),
-                        true,
+                        false,
                         move || ui.edit(|o| o.save_mode = SaveMode::Original, false),
                     )
                     .flex_1(),
@@ -1414,7 +1406,7 @@ fn save_card(ui: Ui) -> impl IntoElement {
                         "save-custom",
                         move || strings(ui).save_custom_mode.into(),
                         move || custom.get(),
-                        true,
+                        false,
                         move || ui.edit(|o| o.save_mode = SaveMode::Custom, false),
                     )
                     .flex_1(),
@@ -1426,14 +1418,15 @@ fn save_card(ui: Ui) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        view()
-                            .flex_1()
-                            .child(input(ui, "output-directory", Field::Directory)),
-                    )
+                    .child(view().flex_1().child(input(
+                        ui,
+                        "output-directory",
+                        Field::Directory,
+                        |_| true,
+                    )))
                     .child(
                         button(ui, "pick-dir", |s| s.browse_dir, move || ui.pick_output())
-                            .child(icon("folder-open", 14.0, |p| p.text)),
+                            .child(icon("folder-open", 16.0, |p| p.text)),
                     )
                     .into_element()
             } else {
@@ -1477,12 +1470,12 @@ fn check_row(ui: Ui, suffix: bool) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(checkbox(ui, id, title, get, set))
         .child(
             view()
                 .tooltip(label(ui, help))
-                .child(icon("circle-question-mark", 12.0, |p| p.muted)),
+                .child(icon("circle-question-mark", 16.0, |p| p.muted)),
         )
         .child(
             text(move || {
@@ -1505,6 +1498,11 @@ fn check_row(ui: Ui, suffix: bool) -> impl IntoElement {
             ui,
             if suffix { "suffix" } else { "subfolder-name" },
             field,
+            if suffix {
+                |o| o.add_suffix
+            } else {
+                |o| o.add_subfolder
+            },
         )))
 }
 fn format_card(ui: Ui) -> impl IntoElement {
@@ -1580,14 +1578,14 @@ fn resize_card(ui: Ui) -> impl IntoElement {
                 .child(
                     view()
                         .w(px(88.0))
-                        .child(input(ui, "resize-width", Field::Width)),
+                        .child(input(ui, "resize-width", Field::Width, |_| true)),
                 )
                 .child(text("×").text_color(move || rgb(palette().muted)))
                 .child(label(ui, |s| s.height_label).text_color(move || rgb(palette().muted)))
                 .child(
                     view()
                         .w(px(88.0))
-                        .child(input(ui, "resize-height", Field::Height)),
+                        .child(input(ui, "resize-height", Field::Height, |_| true)),
                 ),
         )
         .child(
@@ -1676,7 +1674,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 .child(
                     view()
                         .flex_row()
-                        .p(px(2.0))
+                        .p(px(4.0))
                         .rounded(px(8.0))
                         .bg(move || rgb(palette().track))
                         .children(StripMode::all().iter().copied().enumerate().map(
@@ -1706,7 +1704,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 .child(
                     view()
                         .flex_row()
-                        .p(px(2.0))
+                        .p(px(4.0))
                         .rounded(px(8.0))
                         .bg(move || rgb(palette().track))
                         .children(
@@ -1853,7 +1851,7 @@ fn preset_actions(ui: Ui) -> impl IntoElement {
                             == *m.options()
                     })
             })
-            .child(icon("rotate-ccw", 14.0, |p| p.text)),
+            .child(icon("rotate-ccw", 16.0, |p| p.text)),
         )
         .child(
             button(
@@ -1870,16 +1868,17 @@ fn preset_actions(ui: Ui) -> impl IntoElement {
                 },
             )
             .disabled(move || ui.locked() || ui.state.with(|m| m.config.active().builtin))
-            .child(icon("trash", 14.0, |p| p.danger)),
+            .child(icon("trash", 16.0, |p| p.danger)),
         )
 }
 fn general(ui: Ui) -> impl IntoElement {
     view()
-        .gap(px(8.0))
+        .min_h(move || px((window().height.0 - 44.0 - 36.0 - 24.0).max(280.0)))
+        .justify_between()
         .child(
             card()
                 .test_id("appearance-language-card")
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     view()
                         .flex_row()
@@ -1890,7 +1889,7 @@ fn general(ui: Ui) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .items_center()
                                 .child(icon("palette", 16.0, |p| p.muted))
                                 .child(label(ui, |s| s.appearance_section)),
@@ -1898,8 +1897,8 @@ fn general(ui: Ui) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
-                                .p(px(2.0))
-                                .gap(px(2.0))
+                                .p(px(4.0))
+                                .gap(px(4.0))
                                 .rounded(px(8.0))
                                 .bg(move || rgb(palette().track))
                                 .children(
@@ -1957,7 +1956,7 @@ fn general(ui: Ui) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .items_center()
                                 .child(icon("languages", 16.0, |p| p.muted))
                                 .child(label(ui, |s| s.language_section)),
@@ -1965,8 +1964,8 @@ fn general(ui: Ui) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
-                                .p(px(2.0))
-                                .gap(px(2.0))
+                                .p(px(4.0))
+                                .gap(px(4.0))
                                 .rounded(px(8.0))
                                 .bg(move || rgb(palette().track))
                                 .children(
@@ -2004,10 +2003,5 @@ fn general(ui: Ui) -> impl IntoElement {
                         ),
                 ),
         )
-        .child(
-            view()
-                .px(px(2.0))
-                .py(px(8.0))
-                .child(hint(ui, |s| s.about_footer)),
-        )
+        .child(view().py(px(8.0)).child(hint(ui, |s| s.about_footer)))
 }
