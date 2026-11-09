@@ -31,26 +31,7 @@ Windows 安装版安装到当前用户目录，不需要管理员权限。releas
 `v0.2.0-beta.1` 这类带 `-` 的标签会标记为预发布。重新运行同一个标签的构建会覆盖对应附件。普通推送只生成 Artifacts，不会创建 Release。
 
 > [!NOTE]
-> 桌面端 CI 不需要配置任何 Secrets。macOS 包只做 ad-hoc 签名，没有经过 Apple 公证；Windows 包没有代码签名。官网自动部署需要的 Cloudflare 凭据见下文。
-
-## 官网自动部署
-
-正式官网是 <https://ghostie.21blog.com>，由 [Deploy website](../.github/workflows/website.yml) 工作流部署到现有 Cloudflare Pages 项目 `ghostie`：
-
-- `website/` 或部署脚本有改动并推送到 `master` 时，自动发布网页内容。
-- 新的**正式版** GitHub Release 发布成功后，桌面端工作流会直接调用官网部署工作流，把网页版本号更新为该 Release 的标签。这样不依赖会被 `GITHUB_TOKEN` 抑制的二次 `release` 事件。
-- 预发布版本不会覆盖官网的正式版信息。下载按钮始终使用 GitHub 的 `releases/latest/download/` 链接，因此无需为新版修改下载地址。
-- 尚无正式 Release 时，网页显示 workspace 中的下一版本号和「首个版本即将发布」。
-- 也可以在 Actions 中手动运行 **Deploy website**。
-
-首次启用前，在仓库 **Settings → Secrets and variables → Actions** 中添加两个 Repository secrets：
-
-| Secret | 内容 |
-| --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户 ID |
-| `CLOUDFLARE_API_TOKEN` | 仅授予该账户 **Cloudflare Pages 编辑**权限的 API Token |
-
-建议使用最小权限的专用 Token，不要使用 Global API Key。部署工作流不需要额外修改 DNS 或 Cloudflare Pages 项目设置。
+> 当前 CI 不需要配置任何 Secrets。macOS 包只做 ad-hoc 签名，没有经过 Apple 公证；Windows 包没有代码签名。
 
 ## 本地打包
 
