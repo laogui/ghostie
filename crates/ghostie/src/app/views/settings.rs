@@ -1,6 +1,6 @@
 //! Settings sheet and parameter cards: save location, format, resize, and overwrite confirmation.
 
-use ghostie_core::{example_names, OptimizeOptions, OutputFormat, SaveMode};
+use ghostie_core::{example_names, OptimizeOptions, OutputFormat, ResizeMode, SaveMode};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -17,7 +17,7 @@ use crate::i18n::tr;
 use crate::app::state::current_quality;
 use crate::app::theme::Palette;
 use crate::app::views::{card, icon_parameter_label, parameter_help, MenuPick};
-use crate::app::{GhostApp, PopMenu, SettingsSection};
+use crate::app::{GhostApp, OverwritePrompt, PopMenu, SettingsSection};
 
 impl GhostApp {
     /// Full-window slide-over Settings sheet.
@@ -64,10 +64,8 @@ impl GhostApp {
                             .small()
                             .icon(AssetIcon::X)
                             .label(strings.close_settings)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_open = false;
-                                this.menu = None;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings(window, cx);
                             })),
                     ),
             )
@@ -188,6 +186,7 @@ impl GhostApp {
         palette: &Palette,
     ) -> impl IntoElement {
         let strings = tr(self.locale);
+        let for_start = self.overwrite_prompt == Some(OverwritePrompt::BatchStart);
         div()
             .id("overwrite-confirm-backdrop")
             .occlude()
@@ -213,13 +212,16 @@ impl GhostApp {
                                 .child(Icon::new(IconName::TriangleAlert).with_size(px(18.)))
                                 .child(strings.overwrite_confirm_title),
                         )
-                        .child(div().text_sm().text_color(rgb(palette.text)).child(
-                            if self.confirm_overwrite_for_start {
-                                strings.overwrite_start_body
-                            } else {
-                                strings.overwrite_confirm_body
-                            },
-                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.text))
+                                .child(if for_start {
+                                    strings.overwrite_start_body
+                                } else {
+                                    strings.overwrite_confirm_body
+                                }),
+                        )
                         .child(
                             h_flex()
                                 .justify_end()
@@ -228,7 +230,7 @@ impl GhostApp {
                                 .child(
                                     Button::new("cancel-overwrite")
                                         .small()
-                                        .label(if self.confirm_overwrite_for_start {
+                                        .label(if for_start {
                                             strings.overwrite_start_cancel
                                         } else {
                                             strings.overwrite_confirm_cancel
@@ -241,7 +243,7 @@ impl GhostApp {
                                     Button::new("confirm-overwrite")
                                         .small()
                                         .danger()
-                                        .label(if self.confirm_overwrite_for_start {
+                                        .label(if for_start {
                                             strings.overwrite_start_accept
                                         } else {
                                             strings.overwrite_confirm_accept
@@ -376,11 +378,7 @@ impl GhostApp {
     ) -> impl IntoElement {
         let strings = tr(self.locale);
         let custom = options.save_mode == SaveMode::Custom;
-        let has_subfolder = options.add_subfolder
-            && ghostie_core::safe_subfolder(&options.subfolder_name).is_some();
-        let has_suffix =
-            options.add_suffix && !ghostie_core::safe_suffix(&options.suffix).is_empty();
-        let saves_new = custom || has_subfolder || has_suffix;
+        let saves_new = !options.overwrites_originals();
         card(palette).child(
             v_flex()
                 .gap(px(6.))
@@ -694,12 +692,12 @@ impl GhostApp {
                         ))),
                 )
                 .child(div().text_xs().text_color(rgb(palette.muted)).child(
-                    if options.resize_width == 0 && options.resize_height == 0 {
-                        strings.resize_hint_both_zero.to_string()
-                    } else if options.resize_width == 0 || options.resize_height == 0 {
-                        strings.resize_hint_one_side.to_string()
-                    } else {
-                        strings.resize_hint_exact.to_string()
+                    match options.resize_mode() {
+                        ResizeMode::KeepOriginal => strings.resize_hint_both_zero.to_string(),
+                        ResizeMode::FitWidth(_) | ResizeMode::FitHeight(_) => {
+                            strings.resize_hint_one_side.to_string()
+                        }
+                        ResizeMode::Exact(_, _) => strings.resize_hint_exact.to_string(),
                     },
                 )),
         )

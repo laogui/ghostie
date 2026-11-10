@@ -1,8 +1,7 @@
 //! User-friendly localized UI strings and formatting helpers for the desktop window.
 
 use ghostie_core::{
-    format_bytes, format_saved_percent, safe_subfolder, safe_suffix, Locale, OptimizeOptions,
-    OutputFormat, SaveMode,
+    format_bytes, format_saved_percent, Locale, OptimizeOptions, OutputFormat, SaveMode,
 };
 
 pub struct UiStrings {
@@ -392,17 +391,17 @@ pub fn clipboard_read_failed(locale: Locale, err: &impl std::fmt::Display) -> St
     }
 }
 
-pub fn file_picker_failed(locale: Locale, err: &impl std::fmt::Debug) -> String {
+pub fn file_picker_failed(locale: Locale, err: &impl std::fmt::Display) -> String {
     match locale {
-        Locale::ZhCn => format!("无法打开文件选择框（{err:?}）"),
-        Locale::En => format!("Failed to open file picker ({err:?})"),
+        Locale::ZhCn => format!("无法打开文件选择框（{err}）"),
+        Locale::En => format!("Failed to open file picker ({err})"),
     }
 }
 
-pub fn dir_picker_failed(locale: Locale, err: &impl std::fmt::Debug) -> String {
+pub fn dir_picker_failed(locale: Locale, err: &impl std::fmt::Display) -> String {
     match locale {
-        Locale::ZhCn => format!("无法打开目录选择框（{err:?}）"),
-        Locale::En => format!("Failed to open folder picker ({err:?})"),
+        Locale::ZhCn => format!("无法打开目录选择框（{err}）"),
+        Locale::En => format!("Failed to open folder picker ({err})"),
     }
 }
 
@@ -458,15 +457,8 @@ pub fn pending_summary_text(locale: Locale, count: usize, total_bytes: u64) -> S
 }
 
 pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, bool) {
-    let subfolder = options
-        .add_subfolder
-        .then(|| safe_subfolder(&options.subfolder_name))
-        .flatten();
-    let suffix = if options.add_suffix {
-        safe_suffix(&options.suffix)
-    } else {
-        String::new()
-    };
+    let subfolder = options.effective_subfolder();
+    let suffix = options.effective_suffix().unwrap_or_default();
     let has_suffix = !suffix.is_empty();
     let format_note = match options.output_format {
         OutputFormat::Original => String::new(),
@@ -478,23 +470,13 @@ pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, 
 
     match options.save_mode {
         SaveMode::Original => {
-            let overwrites = subfolder.is_none()
-                && !has_suffix
-                && options.output_format == OutputFormat::Original;
+            let overwrites = options.overwrites_originals();
             let text = match (subfolder, has_suffix, locale) {
                 (None, false, Locale::ZhCn) => {
-                    if overwrites {
-                        "直接覆盖原文件".into()
-                    } else {
-                        format!("原文件同目录{format_note}")
-                    }
+                    format!("直接覆盖原文件{format_note}")
                 }
                 (None, false, Locale::En) => {
-                    if overwrites {
-                        "Overwrites original files".into()
-                    } else {
-                        format!("Source folder{format_note}")
-                    }
+                    format!("Overwrites original files{format_note}")
                 }
                 (None, true, Locale::ZhCn) => {
                     format!("原文件同目录，追加后缀 {suffix}{format_note}")

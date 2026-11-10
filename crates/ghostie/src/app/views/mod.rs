@@ -24,14 +24,14 @@ impl Render for GhostApp {
         self.sync_system_theme(window, cx);
         let palette = Palette::new(cx.theme().mode.is_dark());
         let options = self.options();
-        let banner = self.banner.clone();
+        let banner = self.banner.as_ref().map(|b| b.text(self.locale));
         let header = self.header(window, cx, &palette);
         let files = if self.files.is_empty() {
             self.drop_zone(window, cx, &palette).into_any_element()
         } else {
             self.file_list(window, cx, &palette).into_any_element()
         };
-        let show_controls = !self.running && (!self.all_finished() || self.files.is_empty());
+        let show_controls = self.show_controls();
         let mode_bar = show_controls.then(|| self.mode_selector(window, cx, &palette));
         let quick_bar = show_controls.then(|| self.quick_save_bar(window, cx, &palette, &options));
         let footer = self.footer(window, cx, &palette);
@@ -39,7 +39,7 @@ impl Render for GhostApp {
             .settings_open
             .then(|| self.settings_sheet(window, cx, &palette, &options));
         let overwrite_modal = self
-            .confirm_overwrite_open
+            .confirm_overwrite_open()
             .then(|| self.overwrite_confirm_modal(window, cx, &palette));
 
         div()
@@ -52,15 +52,8 @@ impl Render for GhostApp {
             .on_action(cx.listener(|this, _: &StartOrPrimary, _, cx| {
                 this.on_primary(cx);
             }))
-            .on_action(cx.listener(|this, _: &CloseSheet, _, cx| {
-                if this.confirm_overwrite_open {
-                    this.confirm_overwrite_open = false;
-                } else if this.menu.is_some() {
-                    this.menu = None;
-                } else if this.settings_open {
-                    this.settings_open = false;
-                }
-                cx.notify();
+            .on_action(cx.listener(|this, _: &CloseSheet, window, cx| {
+                this.dismiss_top_layer(window, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_dropped(paths, cx);

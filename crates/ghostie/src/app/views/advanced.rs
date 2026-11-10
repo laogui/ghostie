@@ -40,8 +40,7 @@ impl GhostApp {
                             .items_center()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.advanced_expanded = !this.advanced_expanded;
-                                cx.notify();
+                                this.toggle_advanced(cx);
                             }))
                             .child(
                                 h_flex()
