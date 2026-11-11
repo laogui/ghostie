@@ -622,6 +622,134 @@ fn webp_with_icc(icc: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn explicit_same_format_quality_reencodes_and_may_keep_the_original() {
+    let dir = scratch("explicit-quality");
+
+    let jpeg_in = dir.join("photo.jpg");
+    let jpeg = jpeg_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&jpeg_in, &jpeg).unwrap();
+    let reencoded = optimize_file(
+        &jpeg_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Jpeg,
+            jpeg_quality: 40,
+            add_suffix: true,
+            keep_original_if_bigger: false,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_ne!(
+        reencoded.action,
+        OutcomeAction::Copied,
+        "an explicit JPEG quality must re-encode, not copy"
+    );
+    let jpeg_out = fs::read(&reencoded.output).unwrap();
+    assert_ne!(jpeg_out, jpeg);
+    assert_eq!(
+        sniff_format(&jpeg_out, &reencoded.output),
+        Some(ImageFormat::Jpeg)
+    );
+    assert_eq!(read_icc(&jpeg_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    // Same-format re-encoding is optional: a quality-100 WebP is already tight,
+    // so re-encoding it (and embedding its ICC) does not shrink, and the
+    // original bytes are kept.
+    let tight = webp_with_icc(DISPLAY_P3_V4_ICC);
+    let tight_in = dir.join("tight.webp");
+    fs::write(&tight_in, &tight).unwrap();
+    let kept = optimize_file(
+        &tight_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Webp,
+            webp_quality: 100,
+            suffix: "-tight".into(),
+            keep_original_if_bigger: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert!(
+        kept.action.kept_original(),
+        "a larger same-format re-encode must fall back, got {:?}",
+        kept.action
+    );
+    assert_eq!(fs::read(&kept.output).unwrap(), tight);
+    assert_eq!(kept.new_size, tight.len() as u64);
+
+    let webp_in = dir.join("photo.webp");
+    let webp = webp_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&webp_in, &webp).unwrap();
+    let web = optimize_file(
+        &webp_in,
+        &OptimizeOptions {
+            save_mode: SaveMode::Original,
+            add_subfolder: false,
+            suffix: "-web".into(),
+            resize_width: 0,
+            resize_height: 0,
+            ..OptimizeOptions::web()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_ne!(
+        web.action,
+        OutcomeAction::Copied,
+        "an explicit WebP output must re-encode even when no resize applies"
+    );
+    let webp_out = fs::read(&web.output).unwrap();
+    assert_ne!(webp_out, webp);
+    assert_eq!(read_icc(&webp_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    // Keep Original still copies a format with no lossless optimizer.
+    let original = optimize_file(
+        &webp_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(original.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&original.output).unwrap(), webp);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explicit_avif_without_resize_is_copied() {
+    let dir = scratch("avif-copy");
+    let input = dir.join("photo.avif");
+    // A minimal ftyp the sniffer accepts. The copy path must not try to decode it.
+    let mut avif = vec![0, 0, 0, 24];
+    avif.extend_from_slice(b"ftypavif");
+    avif.extend_from_slice(&[0, 0, 0, 0]);
+    avif.extend_from_slice(b"avifmif1");
+    avif.extend_from_slice(b"not-a-real-payload");
+    fs::write(&input, &avif).unwrap();
+
+    let copied = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Avif,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(copied.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&copied.output).unwrap(), avif);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn strip_all_keeps_color_profiles() {
     let dir = scratch("strip-color");
     let extreme = OptimizeOptions {
