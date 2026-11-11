@@ -8,21 +8,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ghostie_core::{
-    collect_image_files_filtered, encode_png_rgba, paste_directory, paste_file_name, probe_image,
-    run_batch, BatchItem, JobEvent, Probe, SaveMode, ScanFilter,
+    batch_overwrites_originals, collect_image_files_filtered, encode_png_rgba, paste_directory,
+    paste_file_name, probe_image, run_batch, BatchItem, JobEvent, Probe, SaveMode, ScanFilter,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{ExternalPaths, PathPromptOptions, SharedString, Window};
 
 use crate::i18n::{
-    clipboard_read_failed, dir_picker_failed, file_picker_failed, pending_summary_text,
-    reveal_label, size_change_label, start_compress_with_count, stop_with_progress, summary_text,
-    tr,
+    pending_summary_text, reveal_label, size_change_label, start_compress_with_count,
+    stop_with_progress, summary_text, tr,
 };
 
 use crate::app::platform::{path_from_clipboard_line, reveal_in_file_manager, unique_millis};
-use crate::app::state::{set_input, would_overwrite_originals};
-use crate::app::{FileRow, GhostApp, RowStatus};
+use crate::app::state::set_input;
+use crate::app::{
+    Banner, BatchState, FileRow, GhostApp, OverwriteConsent, OverwritePrompt, PrimaryAction,
+    QueuePhase, RowStatus,
+};
 
 impl GhostApp {
     /// Import files and folders. Files are added at once; folders are scanned
@@ -35,7 +37,7 @@ impl GhostApp {
                 let _ = tx.send(collect_image_files_filtered(&paths, &filter, None));
             });
             self.scans.push(rx);
-            self.banner = Some(tr(self.locale).scanning_folders.into());
+            self.banner = Some(Banner::ScanningFolders);
             self.ensure_poll(cx);
             cx.notify();
             return;
@@ -46,7 +48,7 @@ impl GhostApp {
 
     fn accept_found(&mut self, found: Vec<PathBuf>, cx: &mut Context<Self>) {
         if found.is_empty() {
-            self.banner = Some(tr(self.locale).no_supported_images.into());
+            self.banner = Some(Banner::NoSupportedImages);
             cx.notify();
             return;
         }
@@ -75,11 +77,13 @@ impl GhostApp {
             fresh.push((id, path));
         }
         if fresh.is_empty() {
-            self.banner = Some(tr(self.locale).already_in_list.into());
+            self.banner = Some(Banner::AlreadyInList);
             cx.notify();
             return;
         }
-        self.banner = None;
+        if !self.is_stopping() {
+            self.banner = None;
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for (id, path) in fresh {
@@ -131,13 +135,13 @@ impl GhostApp {
                 }
             }
             Err(err) => {
-                self.banner = Some(clipboard_read_failed(self.locale, &err));
+                self.banner = Some(Banner::ClipboardReadFailed(err.to_string()));
                 cx.notify();
                 return;
             }
         }
         if paths.is_empty() {
-            self.banner = Some(tr(self.locale).clipboard_empty.into());
+            self.banner = Some(Banner::ClipboardEmpty);
             cx.notify();
             return;
         }
@@ -158,7 +162,7 @@ impl GhostApp {
                 Ok(Ok(Some(paths))) => this.add_paths(paths, cx),
                 Ok(Ok(None)) => {}
                 error => {
-                    this.banner = Some(file_picker_failed(this.locale, &error));
+                    this.banner = Some(Banner::FilePickerFailed(format!("{error:?}")));
                     cx.notify();
                 }
             });
@@ -189,7 +193,7 @@ impl GhostApp {
                 }
                 Ok(Ok(None)) => {}
                 error => {
-                    this.banner = Some(dir_picker_failed(this.locale, &error));
+                    this.banner = Some(Banner::DirPickerFailed(format!("{error:?}")));
                     cx.notify();
                 }
             });
@@ -198,12 +202,16 @@ impl GhostApp {
     }
 
     pub(super) fn start_batch(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        self.start_batch_with(OverwriteConsent::AskIfNeeded, cx);
+    }
+
+    pub(super) fn start_batch_with(&mut self, consent: OverwriteConsent, cx: &mut Context<Self>) {
+        if self.is_running() {
             return;
         }
         let opts = self.options();
         if opts.save_mode == SaveMode::Custom && opts.custom_directory.trim().is_empty() {
-            self.banner = Some(tr(self.locale).select_output_dir_first.into());
+            self.banner = Some(Banner::SelectOutputDirFirst);
             cx.notify();
             return;
         }
@@ -220,10 +228,10 @@ impl GhostApp {
         if items.is_empty() {
             return;
         }
-        // Replacing originals cannot be undone: ask for every batch, not once.
-        if would_overwrite_originals(&opts) && !self.overwrite_confirmed {
-            self.confirm_overwrite_open = true;
-            self.confirm_overwrite_for_start = true;
+        // Replacing originals cannot be undone: ask for every batch whenever any
+        // item resolves to overwriting its own source path.
+        if batch_overwrites_originals(&items, &opts) && consent == OverwriteConsent::AskIfNeeded {
+            self.overwrite_prompt = Some(OverwritePrompt::BatchStart);
             cx.notify();
             return;
         }
@@ -233,13 +241,14 @@ impl GhostApp {
                 file.status = RowStatus::Running { shown: 0.04 };
             }
         }
-        self.running = true;
-        self.started_at = Some(std::time::Instant::now());
-        self.banner = None;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(cancel.clone());
         let (tx, rx) = mpsc::channel();
-        self.events = Some(rx);
+        self.batch = BatchState::Running {
+            cancel: cancel.clone(),
+            events: rx,
+            started_at: std::time::Instant::now(),
+        };
+        self.banner = None;
         std::thread::spawn(move || run_batch(items, opts, cancel, tx));
         self.ensure_poll(cx);
         cx.notify();
@@ -250,7 +259,7 @@ impl GhostApp {
     /// re-running those would compress an already compressed file (and, for
     /// lossy formats, lose quality each time).
     pub(super) fn rerun_all(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        if self.is_running() {
             return;
         }
         let retry_failed = self
@@ -274,13 +283,19 @@ impl GhostApp {
     }
 
     pub(super) fn request_stop(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Relaxed);
-        }
+        let next = match std::mem::replace(&mut self.batch, BatchState::Idle) {
+            BatchState::Running { cancel, events, .. }
+            | BatchState::Stopping { cancel, events } => {
+                cancel.store(true, Ordering::Relaxed);
+                BatchState::Stopping { cancel, events }
+            }
+            BatchState::Idle => BatchState::Idle,
+        };
+        self.batch = next;
     }
 
     pub(super) fn remove_file(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.running {
+        if self.is_running() {
             return;
         }
         self.files.retain(|file| file.id != id);
@@ -291,7 +306,7 @@ impl GhostApp {
     }
 
     pub(super) fn clear_files(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        if self.is_running() {
             return;
         }
         self.request_stop();
@@ -300,34 +315,86 @@ impl GhostApp {
         self.files.clear();
         self.previous_outputs.clear();
         self.banner = None;
-        self.running = false;
+        self.batch = BatchState::Idle;
         cx.notify();
     }
 
+    pub(super) fn queue_phase(&self) -> QueuePhase {
+        let phase = self.batch_phase();
+        if phase != crate::app::BatchPhase::Idle {
+            return QueuePhase::Running {
+                done: self.processed_count(),
+                total: self.files.len(),
+                stopping: phase == crate::app::BatchPhase::Stopping,
+            };
+        }
+        if self.files.is_empty() {
+            return QueuePhase::Empty;
+        }
+        let has_done = self
+            .files
+            .iter()
+            .any(|file| matches!(file.status, RowStatus::Done { .. }));
+        let all_terminal = self.files.iter().all(|file| {
+            matches!(
+                file.status,
+                RowStatus::Done { .. } | RowStatus::Failed { .. }
+            )
+        });
+        if all_terminal && has_done {
+            let failed = self
+                .files
+                .iter()
+                .filter(|file| matches!(file.status, RowStatus::Failed { .. }))
+                .count();
+            QueuePhase::Completed {
+                total: self.files.len(),
+                failed,
+            }
+        } else {
+            QueuePhase::Ready {
+                actionable: self.actionable_count(),
+                has_done,
+            }
+        }
+    }
+
+    pub(super) fn primary_action(&self) -> PrimaryAction {
+        self.queue_phase().primary_action()
+    }
+
+    pub(super) fn show_controls(&self) -> bool {
+        self.queue_phase().show_controls()
+    }
+
     pub(super) fn on_primary(&mut self, cx: &mut Context<Self>) {
-        if self.running {
-            // A double click on "Start" must not immediately stop the batch.
-            if self
-                .started_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(600))
-            {
-                return;
+        match self.primary_action() {
+            PrimaryAction::Stop { stopping, .. } => {
+                if stopping {
+                    return;
+                }
+                // A double click on "Start" must not immediately stop the batch.
+                if let BatchState::Running { started_at, .. } = &self.batch {
+                    if started_at.elapsed() < Duration::from_millis(600) {
+                        return;
+                    }
+                }
+                self.request_stop();
+                self.banner = Some(Banner::StoppingBatch);
+                cx.notify();
             }
-            self.request_stop();
-            self.banner = Some(tr(self.locale).stopping_banner.into());
-            cx.notify();
-            return;
-        }
-        if self.all_finished() {
-            self.reveal();
-            return;
-        }
-        for file in &mut self.files {
-            if matches!(file.status, RowStatus::Cancelled | RowStatus::Failed { .. }) {
-                file.status = RowStatus::Pending;
+            PrimaryAction::Reveal => {
+                self.reveal();
+            }
+            PrimaryAction::Compress { .. } | PrimaryAction::Disabled => {
+                for file in &mut self.files {
+                    if matches!(file.status, RowStatus::Cancelled | RowStatus::Failed { .. }) {
+                        file.status = RowStatus::Pending;
+                    }
+                }
+                self.start_batch(cx);
             }
         }
-        self.start_batch(cx);
     }
 
     /// Count of files waiting to be compressed (including cancelled/failed when ready to retry).
@@ -346,26 +413,18 @@ impl GhostApp {
             .count()
     }
 
-    /// True when the list is non-empty and every item has finished (Done or Failed) with no new pending items.
+    /// True when the list is non-empty, every item has finished, and at least one succeeded.
+    #[cfg(test)]
     pub(super) fn all_finished(&self) -> bool {
-        !self.files.is_empty()
-            && !self.running
-            && self.files.iter().all(|file| {
-                matches!(
-                    file.status,
-                    RowStatus::Done { .. } | RowStatus::Failed { .. }
-                )
-            })
+        matches!(self.queue_phase(), QueuePhase::Completed { .. })
     }
 
     pub(super) fn primary_button_text(&self) -> String {
-        if self.running {
-            let done = self.processed_count();
-            stop_with_progress(self.locale, done, self.files.len())
-        } else if self.all_finished() {
-            reveal_label(self.locale).into()
-        } else {
-            start_compress_with_count(self.locale, self.actionable_count())
+        match self.primary_action() {
+            PrimaryAction::Stop { done, total, .. } => stop_with_progress(self.locale, done, total),
+            PrimaryAction::Reveal => reveal_label(self.locale).into(),
+            PrimaryAction::Compress { count } => start_compress_with_count(self.locale, count),
+            PrimaryAction::Disabled => start_compress_with_count(self.locale, 0),
         }
     }
 
@@ -411,8 +470,9 @@ impl GhostApp {
                 if view.poll_jobs(cx) {
                     cx.notify();
                 }
-                let busy =
-                    !view.scans.is_empty() || !view.probes.is_empty() || view.events.is_some();
+                let busy = !view.scans.is_empty()
+                    || !view.probes.is_empty()
+                    || view.batch.events().is_some();
                 if !busy {
                     view.polling = false;
                 }
@@ -428,6 +488,7 @@ impl GhostApp {
     pub(super) fn poll_jobs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut scanned = Vec::new();
+        let had_scans = !self.scans.is_empty();
         self.scans.retain(|rx| match rx.try_recv() {
             Ok(found) => {
                 scanned.push(found);
@@ -439,6 +500,13 @@ impl GhostApp {
         for found in scanned {
             changed = true;
             self.accept_found(found, cx);
+        }
+        if had_scans
+            && self.scans.is_empty()
+            && matches!(self.banner, Some(Banner::ScanningFolders))
+        {
+            self.banner = None;
+            changed = true;
         }
         let mut probe_batch = Vec::new();
         self.probes.retain(|rx| loop {
@@ -456,7 +524,7 @@ impl GhostApp {
         }
         let mut job_batch = Vec::new();
         let mut jobs_closed = false;
-        if let Some(rx) = &self.events {
+        if let Some(rx) = self.batch.events() {
             loop {
                 match rx.try_recv() {
                     Ok(event) => job_batch.push(event),
@@ -483,9 +551,10 @@ impl GhostApp {
                     };
                 }
             }
-            self.events = None;
-            self.running = false;
-            self.cancel = None;
+            self.batch = BatchState::Idle;
+            if matches!(self.banner, Some(Banner::StoppingBatch)) {
+                self.banner = None;
+            }
             changed = true;
         }
         changed
@@ -548,7 +617,6 @@ impl GhostApp {
                 file.status = RowStatus::Done {
                     output: outcome.output,
                     new_size: outcome.new_size,
-                    kept: outcome.kept_original,
                     action: outcome.action,
                 };
             }
@@ -572,7 +640,7 @@ impl GhostApp {
         }
         let total = self.files.len();
         let done = self.processed_count();
-        if done == 0 && !self.running {
+        if done == 0 && !self.is_running() {
             let total_bytes: u64 = self
                 .files
                 .iter()

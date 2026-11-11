@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ghostie_core::{
     config_file_path, load_config_from, save_config_to, set_current_locale, LanguagePreference,
-    Locale, OptimizeOptions, OutputFormat, Preset, SaveMode, ThemePreference, DEFAULT_PRESET_ID,
+    Locale, OptimizeOptions, Preset, SaveMode, ThemePreference, DEFAULT_PRESET_ID,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
@@ -17,7 +17,10 @@ use crate::i18n::{new_preset_name, tr};
 
 use crate::app::platform::unique_millis;
 use crate::app::theme::is_dark;
-use crate::app::{GhostApp, SettingsSection};
+use crate::app::{
+    Banner, BatchPhase, BatchState, GhostApp, OverwriteConsent, OverwritePrompt, PopMenu,
+    SettingsSection,
+};
 
 impl GhostApp {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -163,9 +166,7 @@ impl GhostApp {
             rename_input,
             renaming_id: None,
             mute: false,
-            running: false,
-            cancel: None,
-            events: None,
+            batch: BatchState::Idle,
             probes: Vec::new(),
             scans: Vec::new(),
             previous_outputs: Default::default(),
@@ -175,16 +176,13 @@ impl GhostApp {
                 .ok(),
             polling: false,
             save_task: None,
-            started_at: None,
             menu: None,
             settings_open: false,
             settings_section: SettingsSection::CompressionOutput,
             settings_compression_scroll: Default::default(),
             settings_general_scroll: Default::default(),
             advanced_expanded: false,
-            overwrite_confirmed: false,
-            confirm_overwrite_open: false,
-            confirm_overwrite_for_start: false,
+            overwrite_prompt: None,
             applied_dark: None,
             banner: None,
             _subs: vec![
@@ -206,11 +204,60 @@ impl GhostApp {
         self.config.active().options.clone()
     }
 
+    pub(super) const fn is_running(&self) -> bool {
+        self.batch.is_active()
+    }
+
+    pub(super) const fn is_stopping(&self) -> bool {
+        self.batch.is_stopping()
+    }
+
+    pub(super) const fn batch_phase(&self) -> BatchPhase {
+        self.batch.phase()
+    }
+
+    pub(super) const fn confirm_overwrite_open(&self) -> bool {
+        self.overwrite_prompt.is_some()
+    }
+
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
         self.settings_section = SettingsSection::CompressionOutput;
         self.settings_open = true;
         self.menu = None;
         cx.notify();
+    }
+
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        self.menu = None;
+        self.settings_open = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_advanced(&mut self, cx: &mut Context<Self>) {
+        self.advanced_expanded = !self.advanced_expanded;
+        if !self.advanced_expanded && matches!(self.menu, Some(PopMenu::Threads)) {
+            self.menu = None;
+        }
+        cx.notify();
+    }
+
+    /// Pop the topmost active UI layer in strict priority order on Escape (`CloseSheet`).
+    pub(super) fn dismiss_top_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overwrite_prompt.is_some() {
+            self.cancel_overwrite(window, cx);
+        } else if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+        } else if self.renaming_id.is_some() {
+            self.commit_rename(cx);
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else if self.settings_open {
+            self.close_settings(window, cx);
+        }
     }
 
     pub(super) fn select_settings_section(
@@ -258,17 +305,16 @@ impl GhostApp {
             return;
         }
         let preset = self.config.active_mut();
-        let was_overwriting = would_overwrite_originals(&preset.options);
+        let was_overwriting = preset.options.overwrites_originals();
         let mut next = preset.options.clone();
         mutate(&mut next);
         let next = next.normalized();
-        let now_overwriting = would_overwrite_originals(&next);
+        let now_overwriting = next.overwrites_originals();
         preset.options = next;
         if !was_overwriting && now_overwriting {
-            self.confirm_overwrite_open = true;
-            self.confirm_overwrite_for_start = false;
+            self.overwrite_prompt = Some(OverwritePrompt::SettingChange);
         } else if !now_overwriting {
-            self.confirm_overwrite_open = false;
+            self.overwrite_prompt = None;
         }
         if debounce {
             self.save_task = Some(cx.spawn(async move |this, cx| {
@@ -286,25 +332,24 @@ impl GhostApp {
     pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save_task = None;
         if let Err(err) = save_config_to(&self.config, &self.config_path) {
-            self.banner = Some(err.to_string());
+            self.banner = Some(Banner::ConfigSaveFailed(err.to_string()));
             cx.notify();
         }
     }
 
     pub(super) fn confirm_overwrite(&mut self, cx: &mut Context<Self>) {
-        self.confirm_overwrite_open = false;
-        if std::mem::take(&mut self.confirm_overwrite_for_start) {
+        if self.overwrite_prompt.take() == Some(OverwritePrompt::BatchStart) {
             // Consent covers this one batch only.
-            self.overwrite_confirmed = true;
-            self.start_batch(cx);
-            self.overwrite_confirmed = false;
+            self.start_batch_with(OverwriteConsent::ConfirmedForBatch, cx);
         }
         cx.notify();
     }
 
     pub(super) fn cancel_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_overwrite_open = false;
-        if std::mem::take(&mut self.confirm_overwrite_for_start) {
+        let Some(prompt) = self.overwrite_prompt.take() else {
+            return;
+        };
+        if prompt == OverwritePrompt::BatchStart {
             cx.notify();
             return;
         }
@@ -332,12 +377,13 @@ impl GhostApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_rename(cx);
         let reference = Preset::reference_options_for_id(id).unwrap_or_default();
         if let Some(preset) = self.config.presets.iter_mut().find(|p| p.id == id) {
             preset.options = reference;
         }
         self.menu = None;
-        self.confirm_overwrite_open = false;
+        self.overwrite_prompt = None;
         let _ = save_config_to(&self.config, &self.config_path);
         self.sync_widgets(window, cx);
         cx.notify();
@@ -397,15 +443,18 @@ impl GhostApp {
         let Some(preset) = self.config.presets.get(index) else {
             return;
         };
-        self.renaming_id = None;
+        let next_id = preset.id.clone();
+        self.commit_rename(cx);
         self.menu = None;
-        self.config.active_preset_id = preset.id.clone();
+        self.overwrite_prompt = None;
+        self.config.active_preset_id = next_id;
         let _ = save_config_to(&self.config, &self.config_path);
         self.sync_widgets(window, cx);
         cx.notify();
     }
 
     pub(super) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
         let options = self.options();
         let id = format!("p{}", unique_millis());
         let preset = Preset {
@@ -474,7 +523,13 @@ impl GhostApp {
         {
             return;
         }
+        if self.renaming_id.as_deref() == Some(id) {
+            self.renaming_id = None;
+        } else {
+            self.commit_rename(cx);
+        }
         self.menu = None;
+        self.overwrite_prompt = None;
         self.config.presets.retain(|preset| preset.id != id);
         if self.config.active_preset_id == id {
             self.config.active_preset_id = DEFAULT_PRESET_ID.into();
@@ -573,30 +628,11 @@ impl GhostApp {
 
 /// The quality the slider edits: the one for the chosen lossy output format.
 pub(super) fn current_quality(options: &OptimizeOptions) -> Option<u8> {
-    match options.output_format {
-        OutputFormat::Jpeg => Some(options.jpeg_quality),
-        OutputFormat::Webp => Some(options.webp_quality),
-        OutputFormat::Avif => Some(options.avif_quality),
-        OutputFormat::Original | OutputFormat::Png => None,
-    }
+    options.active_quality()
 }
 
 pub(super) fn set_current_quality(options: &mut OptimizeOptions, value: u8) {
-    match options.output_format {
-        OutputFormat::Jpeg => options.jpeg_quality = value,
-        OutputFormat::Webp => options.webp_quality = value,
-        OutputFormat::Avif => options.avif_quality = value,
-        OutputFormat::Original | OutputFormat::Png => {}
-    }
-}
-
-pub(super) fn would_overwrite_originals(options: &OptimizeOptions) -> bool {
-    let custom = options.save_mode == SaveMode::Custom;
-    let has_subfolder =
-        options.add_subfolder && ghostie_core::safe_subfolder(&options.subfolder_name).is_some();
-    let has_suffix = options.add_suffix && !ghostie_core::safe_suffix(&options.suffix).is_empty();
-    let changes_format = options.output_format != OutputFormat::Original;
-    !(custom || has_subfolder || has_suffix || changes_format)
+    options.set_active_quality(value);
 }
 
 pub(super) fn subscribe_text(

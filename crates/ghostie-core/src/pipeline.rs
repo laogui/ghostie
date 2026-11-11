@@ -21,7 +21,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, Limits};
 use rayon::prelude::*;
 
-use crate::paths::{output_path, resolve_format, target_size};
+use crate::paths::{output_path, resolve_format};
 use crate::{current_locale, Error, InterlaceMode, Locale, OptimizeOptions, StripMode};
 
 /// Largest image (input or output) the pipeline will decode or allocate.
@@ -276,6 +276,21 @@ pub enum OutcomeAction {
     NotSmallerCopied,
 }
 
+impl OutcomeAction {
+    /// True when the output holds the original bytes (copied or untouched).
+    pub const fn kept_original(self) -> bool {
+        matches!(
+            self,
+            Self::Copied | Self::NotSmallerUntouched | Self::NotSmallerCopied
+        )
+    }
+
+    /// True when bytes were actively optimized, converted, or resized.
+    pub const fn shrunk_or_transformed(self) -> bool {
+        matches!(self, Self::Optimized | Self::Converted | Self::Resized)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptimizeOutcome {
     pub output: PathBuf,
@@ -447,6 +462,34 @@ fn case_normalized(path: PathBuf) -> PathBuf {
     }
 }
 
+/// True when `input`'s resolved destination path under `options` is `input` itself.
+pub fn input_overwrites_source(input: &Path, options: &OptimizeOptions) -> bool {
+    let mut header = [0; 64];
+    let format = fs::File::open(input)
+        .ok()
+        .and_then(|mut file| file.read(&mut header).ok())
+        .and_then(|len| sniff_format(&header[..len], input))
+        .or_else(|| ImageFormat::from_path(input));
+    let Some(format) = format else {
+        return false;
+    };
+    let Ok(dest) = output_path(
+        input,
+        options,
+        resolve_format(format, options.output_format),
+    ) else {
+        return false;
+    };
+    paths_equal(input, &dest) || path_key(input) == path_key(&dest)
+}
+
+/// True when any item in `items` will write back over its own source file.
+pub fn batch_overwrites_originals(items: &[BatchItem], options: &OptimizeOptions) -> bool {
+    items
+        .iter()
+        .any(|item| input_overwrites_source(&item.path, options))
+}
+
 fn batch_conflicts(items: &[BatchItem], options: &OptimizeOptions) -> HashSet<u64> {
     let sources: HashMap<_, _> = items
         .iter()
@@ -566,7 +609,7 @@ pub fn optimize_file_with(
         WritePlan::CopyOriginal if identical => OutcomeAction::Copied,
         WritePlan::CopyOriginal => OutcomeAction::NotSmallerCopied,
     };
-    let kept_original = !matches!(plan, WritePlan::WriteOptimized) || identical;
+    let kept_original = action.kept_original();
     Ok(OptimizeOutcome {
         output: dest,
         original_size,
@@ -719,10 +762,11 @@ fn produce_bytes(
 /// The size to resize to, or `None` when no resize applies. With
 /// `shrink_only`, a target that would enlarge either edge is ignored.
 pub fn planned_resize(width: u32, height: u32, options: &OptimizeOptions) -> Option<(u32, u32)> {
-    if options.resize_width == 0 && options.resize_height == 0 || width == 0 || height == 0 {
+    let mode = options.resize_mode();
+    if mode == crate::ResizeMode::KeepOriginal || width == 0 || height == 0 {
         return None;
     }
-    let (w, h) = target_size(width, height, options.resize_width, options.resize_height);
+    let (w, h) = mode.target_size(width, height);
     if (w, h) == (width, height) {
         return None;
     }

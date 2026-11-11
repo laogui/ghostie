@@ -31,7 +31,10 @@ fn test_app(
     tempfile::TempDir,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::bind_keys(cx);
+    });
     let (handle, app) = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
@@ -71,19 +74,20 @@ fn fresh_install_defaults_do_not_overwrite_originals(cx: &mut TestAppContext) {
         assert_eq!(opts.save_mode, SaveMode::Original);
         assert!(opts.add_suffix);
         assert_eq!(opts.suffix, "-min");
-        assert!(!crate::app::state::would_overwrite_originals(&opts));
+        assert!(!opts.overwrites_originals());
     });
 }
 
 #[gpui_kit::test]
 fn disabling_suffix_triggers_overwrite_confirmation(cx: &mut TestAppContext) {
     with_app(cx, |app, window, cx| {
-        assert!(!app.confirm_overwrite_open);
+        assert!(!app.confirm_overwrite_open());
         app.update_options(cx, |opts| opts.add_suffix = false);
-        assert!(app.confirm_overwrite_open);
+        assert!(app.confirm_overwrite_open());
+        assert_eq!(app.overwrite_prompt, Some(OverwritePrompt::SettingChange));
 
         app.cancel_overwrite(window, cx);
-        assert!(!app.confirm_overwrite_open);
+        assert!(!app.confirm_overwrite_open());
         assert!(app.options().add_suffix);
     });
 }
@@ -97,7 +101,7 @@ fn adding_files_does_not_autostart_until_primary_is_clicked(cx: &mut TestAppCont
 
         app.add_paths(vec![path1], cx);
         assert_eq!(app.files.len(), 1);
-        assert!(!app.running);
+        assert!(!app.is_running());
         assert!(matches!(
             app.files[0].status,
             RowStatus::Probing | RowStatus::Pending
@@ -124,7 +128,7 @@ fn adding_files_does_not_autostart_until_primary_is_clicked(cx: &mut TestAppCont
         let path2 = dir.path().join("b.png");
         fs::write(&path2, encode_png_rgba(1, 1, &[200; 4]).unwrap()).unwrap();
         app.add_paths(vec![path2], cx);
-        assert!(!app.running);
+        assert!(!app.is_running());
         assert!(!app.all_finished());
         assert_eq!(app.actionable_count(), 1);
         assert_eq!(app.primary_button_text(), "开始压缩 1 张");
@@ -314,7 +318,12 @@ fn active_file_progress_advances_batch_before_any_file_finishes(cx: &mut TestApp
             row(1, RowStatus::Running { shown: 0.04 }),
             row(2, RowStatus::Running { shown: 0.04 }),
         ];
-        app.running = true;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.batch = BatchState::Running {
+            cancel: Arc::new(AtomicBool::new(false)),
+            events: rx,
+            started_at: std::time::Instant::now(),
+        };
         app.apply_event(JobEvent::Progress {
             id: 1,
             progress: 0.6,
@@ -403,9 +412,14 @@ fn repeated_import_keeps_all_probe_receivers(cx: &mut TestAppContext) {
 fn clear_does_not_detach_running_worker(cx: &mut TestAppContext) {
     with_app(cx, |app, _, cx| {
         app.files.push(row(1, RowStatus::Running { shown: 0.4 }));
-        app.running = true;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.batch = BatchState::Running {
+            cancel: Arc::new(AtomicBool::new(false)),
+            events: rx,
+            started_at: std::time::Instant::now(),
+        };
         app.clear_files(cx);
-        assert!(app.running);
+        assert!(app.is_running());
         assert_eq!(app.files.len(), 1);
     });
 }
@@ -419,7 +433,6 @@ fn summary_counts_larger_outputs(cx: &mut TestAppContext) {
                 RowStatus::Done {
                     output: "out.png".into(),
                     new_size,
-                    kept: false,
                     action: ghostie_core::OutcomeAction::Optimized,
                 },
             );
@@ -814,4 +827,200 @@ fn settings_categories_keep_scroll_positions_independent(cx: &mut TestAppContext
         assert!(window.try_find("theme-dark").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn escape_dismisses_layers_in_order_and_reverts_unconfirmed_overwrite(cx: &mut TestAppContext) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        window.click("edit-default", cx);
+        window.press(SELECT_ALL, cx);
+        window.input("安全预设", cx);
+
+        // Open a menu and trigger the setting-change overwrite prompt on top.
+        app.update(cx, |app, cx| {
+            app.menu = Some(PopMenu::Format);
+            app.update_options(cx, |opts| opts.add_suffix = false);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).overwrite_prompt,
+            Some(OverwritePrompt::SettingChange)
+        );
+        assert!(!app.read(cx).options().add_suffix);
+
+        // 1st Escape: cancels the overwrite prompt and restores `-min` suffix.
+        window.press("escape", cx);
+        assert_eq!(app.read(cx).overwrite_prompt, None);
+        assert!(app.read(cx).options().add_suffix);
+        assert_eq!(app.read(cx).menu, Some(PopMenu::Format));
+        assert!(app.read(cx).renaming_id.is_some());
+        assert!(app.read(cx).settings_open);
+
+        // 2nd Escape: closes the open popover menu.
+        window.press("escape", cx);
+        assert_eq!(app.read(cx).menu, None);
+        assert!(app.read(cx).renaming_id.is_some());
+        assert!(app.read(cx).settings_open);
+
+        // 3rd Escape: commits the active preset rename without closing Settings.
+        window.press("escape", cx);
+        assert!(app.read(cx).renaming_id.is_none());
+        assert_eq!(app.read(cx).config.active().name, "安全预设");
+        assert!(app.read(cx).settings_open);
+
+        // 4th Escape: closes the Settings sheet.
+        window.press("escape", cx);
+        assert!(!app.read(cx).settings_open);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn close_settings_button_commits_rename_and_collapsing_advanced_closes_threads_menu(
+    cx: &mut TestAppContext,
+) {
+    let (handle, app, _dir) = test_app(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("open-settings", cx);
+        app.update(cx, |app, cx| {
+            app.advanced_expanded = true;
+            app.menu = Some(PopMenu::Threads);
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // Collapsing Advanced Options must close the Threads menu attached to it.
+        app.update(cx, |app, cx| app.toggle_advanced(cx));
+        assert!(!app.read(cx).advanced_expanded);
+        assert_eq!(app.read(cx).menu, None);
+
+        // Start renaming a preset and click the Close Settings button directly.
+        window.click("edit-default", cx);
+        window.press(SELECT_ALL, cx);
+        window.input("直接关闭保存", cx);
+        window.click("close-settings", cx);
+        assert!(!app.read(cx).settings_open);
+        assert!(app.read(cx).renaming_id.is_none());
+        assert_eq!(app.read(cx).config.active().name, "直接关闭保存");
+        assert_eq!(
+            load_config_from(&app.read(cx).config_path).active().name,
+            "直接关闭保存"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn stopping_batch_transitions_phase_and_clears_stopping_banner_when_worker_exits(
+    cx: &mut TestAppContext,
+) {
+    with_app(cx, |app, _, cx| {
+        app.files = vec![row(1, RowStatus::Running { shown: 0.3 })];
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.batch = BatchState::Running {
+            cancel: cancel.clone(),
+            events: rx,
+            started_at: std::time::Instant::now() - std::time::Duration::from_secs(2),
+        };
+        assert_eq!(app.batch_phase(), BatchPhase::Running);
+
+        // Clicking primary while running (after debounce window) transitions to Stopping.
+        app.on_primary(cx);
+        assert_eq!(app.batch_phase(), BatchPhase::Stopping);
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(app.banner, Some(Banner::StoppingBatch));
+
+        // Worker sends Cancelled and drops the sender.
+        tx.send(JobEvent::Cancelled { id: 1 }).unwrap();
+        drop(tx);
+        assert!(app.poll_jobs(cx));
+        assert_eq!(app.batch_phase(), BatchPhase::Idle);
+        assert_eq!(app.banner, None);
+        assert!(matches!(app.files[0].status, RowStatus::Cancelled));
+    });
+}
+
+#[gpui_kit::test]
+fn all_failed_batch_keeps_controls_visible_and_retries_on_primary_action(cx: &mut TestAppContext) {
+    with_app(cx, |app, _, _| {
+        app.files = vec![row(
+            1,
+            RowStatus::Failed {
+                message: "冲突".into(),
+            },
+        )];
+        assert_eq!(
+            app.queue_phase(),
+            QueuePhase::Ready {
+                actionable: 1,
+                has_done: false
+            }
+        );
+        assert!(!app.all_finished());
+        assert!(app.show_controls());
+        assert_eq!(app.primary_action(), PrimaryAction::Compress { count: 1 });
+        assert_eq!(app.primary_button_text(), "开始压缩 1 张");
+    });
+}
+
+#[gpui_kit::test]
+fn banner_relocalizes_when_language_switches(cx: &mut TestAppContext) {
+    with_app(cx, |app, window, cx| {
+        app.banner = Some(Banner::SelectOutputDirFirst);
+        assert_eq!(
+            app.banner.as_ref().map(|b| b.text(app.locale)).as_deref(),
+            Some("请先指定输出文件夹")
+        );
+        app.set_language(LanguagePreference::En, window, cx);
+        assert_eq!(
+            app.banner.as_ref().map(|b| b.text(app.locale)).as_deref(),
+            Some("Please choose an output folder first")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn explicit_same_format_and_same_custom_dir_require_overwrite_confirmation(
+    cx: &mut TestAppContext,
+) {
+    with_app(cx, |app, _, cx| {
+        let dir = tempfile::tempdir().unwrap();
+        let png_path = dir.path().join("photo.png");
+        fs::write(&png_path, encode_png_rgba(1, 1, &[255; 4]).unwrap()).unwrap();
+        app.add_paths(vec![png_path], cx);
+
+        // Case 1: Explicit OutputFormat::Png in source folder without suffix or subfolder.
+        app.update_options(cx, |opts| {
+            opts.save_mode = SaveMode::Original;
+            opts.output_format = ghostie_core::OutputFormat::Png;
+            opts.add_subfolder = false;
+            opts.add_suffix = false;
+        });
+        assert!(app.options().overwrites_originals());
+        assert_eq!(app.overwrite_prompt, Some(OverwritePrompt::SettingChange));
+        // User accepts the setting change; starting the batch must still ask for batch consent.
+        app.confirm_overwrite(cx);
+        assert_eq!(app.overwrite_prompt, None);
+
+        app.start_batch(cx);
+        assert!(!app.is_running());
+        assert_eq!(app.overwrite_prompt, Some(OverwritePrompt::BatchStart));
+        app.overwrite_prompt = None;
+
+        // Case 2: SaveMode::Custom pointing to the input file's own parent folder without suffix.
+        let parent_dir = dir.path().to_string_lossy().into_owned();
+        app.update_options(cx, |opts| {
+            opts.save_mode = SaveMode::Custom;
+            opts.custom_directory = parent_dir;
+            opts.output_format = ghostie_core::OutputFormat::Original;
+            opts.add_subfolder = false;
+            opts.add_suffix = false;
+        });
+        app.start_batch(cx);
+        assert!(!app.is_running());
+        assert_eq!(app.overwrite_prompt, Some(OverwritePrompt::BatchStart));
+    });
 }

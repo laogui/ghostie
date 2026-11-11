@@ -93,7 +93,7 @@ impl GhostApp {
         let strings = tr(locale);
         let progress = self.overall();
         let processed = self.processed_count();
-        let running = self.running;
+        let running = self.is_running();
         let header = file_list_header(locale, running, processed, self.files.len());
         let header = if running {
             format!("{header} · {}%", (progress * 100.).floor() as u32)
@@ -287,13 +287,8 @@ impl GhostApp {
                                             if matches!(file.status, RowStatus::Failed { .. }) {
                                                 palette.danger
                                             } else if matches!(
-                                                file.status,
-                                                RowStatus::Done {
-                                                    action: OutcomeAction::Optimized
-                                                        | OutcomeAction::Converted
-                                                        | OutcomeAction::Resized,
-                                                    ..
-                                                }
+                                                &file.status,
+                                                RowStatus::Done { action, .. } if action.shrunk_or_transformed()
                                             ) {
                                                 palette.accent
                                             } else {
@@ -396,8 +391,10 @@ pub(super) fn thumb(file: &FileRow, palette: &Palette) -> gpui_kit::AnyElement {
 
 pub(super) fn status_mark(status: &RowStatus, palette: &Palette) -> impl IntoElement {
     let (icon, color) = match status {
-        RowStatus::Done { kept: true, .. } => (IconName::Minus, palette.muted),
-        RowStatus::Done { kept: false, .. } => (IconName::CircleCheck, palette.accent),
+        RowStatus::Done { action, .. } if action.kept_original() => {
+            (IconName::Minus, palette.muted)
+        }
+        RowStatus::Done { .. } => (IconName::CircleCheck, palette.accent),
         RowStatus::Failed { .. } => (IconName::CircleAlert, palette.danger),
         RowStatus::Cancelled => (IconName::Minus, palette.muted),
         RowStatus::Running { .. } => (IconName::LoaderCircle, palette.accent),

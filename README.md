@@ -22,7 +22,7 @@
 - **完全本地**：图片不上传，不需要账号，离线可用。
 - **PNG 真无损**：基于 [oxipng](https://github.com/oxipng/oxipng)，像素级不变，只去掉多余字节。
 - **原生且轻量**：用 Rust + [GPUI](https://github.com/zed-industries/zed)（[gpui-kit](https://github.com/longbridge/gpui-kit)）绘制界面，没有 Electron、Tauri 或 WebView。
-- **不会弄坏原图**：默认另存为新文件；覆盖原图前需要确认；先写临时文件再原子替换，失败也不会截断原文件。
+- **不会弄坏原图**：默认另存为新文件；只要实际输出路径与源文件相同（包含同格式输出或自定义目录指向原目录），覆盖原图前都会要求确认；先写临时文件再原子替换，失败也不会截断原文件。
 
 ## 下载
 

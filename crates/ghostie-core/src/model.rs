@@ -167,6 +167,53 @@ impl ThreadSetting {
     }
 }
 
+/// How output pixel dimensions are constrained by `resize_width` and `resize_height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeMode {
+    /// Both edges are `0`: keep the source image's dimensions.
+    KeepOriginal,
+    /// Only width is set (`W × 0`): scale height proportionally.
+    FitWidth(u32),
+    /// Only height is set (`0 × H`): scale width proportionally.
+    FitHeight(u32),
+    /// Both width and height are set (`W × H`): exact pixel dimensions.
+    Exact(u32, u32),
+}
+
+impl ResizeMode {
+    pub const fn from_dimensions(width: u32, height: u32) -> Self {
+        match (width, height) {
+            (0, 0) => Self::KeepOriginal,
+            (w, 0) => Self::FitWidth(w),
+            (0, h) => Self::FitHeight(h),
+            (w, h) => Self::Exact(w, h),
+        }
+    }
+
+    /// Resolve output dimensions for a source image of `width × height`.
+    pub fn target_size(self, width: u32, height: u32) -> (u32, u32) {
+        if width == 0 || height == 0 {
+            return (width.max(1), height.max(1));
+        }
+        match self {
+            Self::KeepOriginal => (width, height),
+            Self::FitHeight(th) => {
+                let th = th.max(1);
+                let nw =
+                    ((width as u64 * th as u64) / height as u64).clamp(1, u32::MAX as u64) as u32;
+                (nw, th)
+            }
+            Self::FitWidth(tw) => {
+                let tw = tw.max(1);
+                let nh =
+                    ((height as u64 * tw as u64) / width as u64).clamp(1, u32::MAX as u64) as u32;
+                (tw, nh)
+            }
+            Self::Exact(tw, th) => (tw.max(1), th.max(1)),
+        }
+    }
+}
+
 /// Every knob the window edits. Serialized inside each preset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -265,6 +312,60 @@ impl OptimizeOptions {
             ThreadSetting::Auto => ThreadSetting::Auto,
         };
         self
+    }
+
+    /// Explicit resize mode encoded by `(resize_width, resize_height)`.
+    pub const fn resize_mode(&self) -> ResizeMode {
+        ResizeMode::from_dimensions(self.resize_width, self.resize_height)
+    }
+
+    /// The lossy encoding quality (1–100) for the active output format, or `None`
+    /// when the format does not use a lossy quality slider (`Original`, `Png`).
+    pub const fn active_quality(&self) -> Option<u8> {
+        match self.output_format {
+            OutputFormat::Jpeg => Some(self.jpeg_quality),
+            OutputFormat::Webp => Some(self.webp_quality),
+            OutputFormat::Avif => Some(self.avif_quality),
+            OutputFormat::Original | OutputFormat::Png => None,
+        }
+    }
+
+    /// Update the lossy encoding quality for the currently active output format.
+    pub fn set_active_quality(&mut self, value: u8) {
+        let clamped = value.clamp(1, 100);
+        match self.output_format {
+            OutputFormat::Jpeg => self.jpeg_quality = clamped,
+            OutputFormat::Webp => self.webp_quality = clamped,
+            OutputFormat::Avif => self.avif_quality = clamped,
+            OutputFormat::Original | OutputFormat::Png => {}
+        }
+    }
+
+    /// Validated subfolder name if `add_subfolder` is enabled and non-empty.
+    pub fn effective_subfolder(&self) -> Option<String> {
+        self.add_subfolder
+            .then(|| crate::safe_subfolder(&self.subfolder_name))
+            .flatten()
+    }
+
+    /// Validated filename suffix if `add_suffix` is enabled and non-empty.
+    pub fn effective_suffix(&self) -> Option<String> {
+        self.add_suffix
+            .then(|| crate::safe_suffix(&self.suffix))
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Whether these options write to a separate folder, subfolder, or suffixed filename.
+    pub fn saves_new_files(&self) -> bool {
+        self.save_mode == SaveMode::Custom
+            || self.effective_subfolder().is_some()
+            || self.effective_suffix().is_some()
+    }
+
+    /// Whether these options can overwrite source files in place (saving to the
+    /// source folder without a subfolder or filename suffix).
+    pub fn overwrites_originals(&self) -> bool {
+        !self.saves_new_files()
     }
 
     /// Shipped "网页" preset: resize for screens, lossless-or-lossy WebP, strip metadata.

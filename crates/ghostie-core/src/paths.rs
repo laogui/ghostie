@@ -4,30 +4,14 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{ImageFormat, OptimizeOptions, OutputFormat};
+use crate::{ImageFormat, OptimizeOptions, OutputFormat, ResizeMode};
 
 /// Pixel size after applying the resize boxes.
 ///
 /// `0` keeps that side. One side of `0` keeps the aspect ratio. Both sides
 /// set means those exact pixel dimensions.
 pub fn target_size(width: u32, height: u32, target_w: u32, target_h: u32) -> (u32, u32) {
-    if width == 0 || height == 0 {
-        return (width.max(1), height.max(1));
-    }
-    match (target_w, target_h) {
-        (0, 0) => (width, height),
-        (0, th) => {
-            let th = th.max(1);
-            let nw = ((width as u64 * th as u64) / height as u64).clamp(1, u32::MAX as u64) as u32;
-            (nw, th)
-        }
-        (tw, 0) => {
-            let tw = tw.max(1);
-            let nh = ((height as u64 * tw as u64) / width as u64).clamp(1, u32::MAX as u64) as u32;
-            (tw, nh)
-        }
-        (tw, th) => (tw.max(1), th.max(1)),
-    }
+    ResizeMode::from_dimensions(target_w, target_h).target_size(width, height)
 }
 
 pub fn safe_subfolder(name: &str) -> Option<String> {
@@ -91,13 +75,9 @@ pub fn output_path(
             PathBuf::from(directory)
         }
     };
-    let parent = if options.add_subfolder {
-        match safe_subfolder(&options.subfolder_name) {
-            Some(name) => parent.join(name),
-            None => parent,
-        }
-    } else {
-        parent
+    let parent = match options.effective_subfolder() {
+        Some(name) => parent.join(name),
+        None => parent,
     };
 
     let stem = input
@@ -105,10 +85,9 @@ pub fn output_path(
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("image");
-    let stem = if options.add_suffix {
-        format!("{stem}{}", safe_suffix(&options.suffix))
-    } else {
-        stem.to_string()
+    let stem = match options.effective_suffix() {
+        Some(suffix) => format!("{stem}{suffix}"),
+        None => stem.to_string(),
     };
 
     let same_format = ImageFormat::from_path(input) == Some(concrete);
@@ -161,17 +140,13 @@ pub struct ScanFilter {
 
 impl ScanFilter {
     pub fn from_options(options: &OptimizeOptions) -> Self {
-        let suffix = safe_suffix(&options.suffix);
         let skip_dir = (options.save_mode == crate::SaveMode::Custom)
             .then(|| options.custom_directory.trim())
             .filter(|dir| !dir.is_empty())
             .map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir)));
         Self {
-            skip_suffix: (options.add_suffix && !suffix.is_empty()).then_some(suffix),
-            skip_dir_name: options
-                .add_subfolder
-                .then(|| safe_subfolder(&options.subfolder_name))
-                .flatten(),
+            skip_suffix: options.effective_suffix(),
+            skip_dir_name: options.effective_subfolder(),
             skip_dir,
         }
     }

@@ -9,7 +9,7 @@ use gpui_kit::{div, px, rgb, Window};
 use crate::i18n::{reveal_label, tr};
 
 use crate::app::theme::Palette;
-use crate::app::GhostApp;
+use crate::app::{GhostApp, PrimaryAction, QueuePhase};
 
 impl GhostApp {
     pub(super) fn footer(
@@ -20,32 +20,29 @@ impl GhostApp {
     ) -> impl IntoElement {
         let strings = tr(self.locale);
         let (text, pct) = self.summary();
-        let empty = self.files.is_empty();
-        let running = self.running;
-        let finished = self.all_finished();
-        let has_done = self
-            .files
-            .iter()
-            .any(|f| matches!(f.status, crate::app::RowStatus::Done { .. }));
+        let phase = self.queue_phase();
+        let action = phase.primary_action();
+        let empty = matches!(phase, QueuePhase::Empty);
+        let running = matches!(phase, QueuePhase::Running { .. });
+        let finished = matches!(phase, QueuePhase::Completed { .. });
+        let has_done = matches!(phase, QueuePhase::Ready { has_done: true, .. });
         let primary_text = self.primary_button_text();
-        let primary_disabled = empty && !running;
-        let primary_icon = if running {
-            AssetIcon::Square
-        } else if finished {
-            AssetIcon::FolderOpen
-        } else {
-            AssetIcon::Play
+        let primary_disabled = matches!(action, PrimaryAction::Disabled);
+        let primary_icon = match action {
+            PrimaryAction::Stop { .. } => AssetIcon::Square,
+            PrimaryAction::Reveal => AssetIcon::FolderOpen,
+            PrimaryAction::Compress { .. } | PrimaryAction::Disabled => AssetIcon::Play,
         };
-        let (btn_bg, btn_hover, btn_fg) = if primary_disabled {
-            (
+        let (btn_bg, btn_hover, btn_fg) = match action {
+            PrimaryAction::Disabled => (
                 palette.primary_disabled_bg,
                 palette.primary_disabled_bg,
                 palette.primary_disabled_text,
-            )
-        } else if running {
-            (palette.track, palette.border, palette.text)
-        } else {
-            (palette.accent, palette.accent_hover, 0xFFFFFF)
+            ),
+            PrimaryAction::Stop { .. } => (palette.track, palette.border, palette.text),
+            PrimaryAction::Compress { .. } | PrimaryAction::Reveal => {
+                (palette.accent, palette.accent_hover, 0xFFFFFF)
+            }
         };
 
         h_flex()
