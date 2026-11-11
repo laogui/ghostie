@@ -19,7 +19,7 @@ cargo run -p ghostie
 正式应用工作区分为两个 crate：
 
 - `crates/ghostie-core`：图片优化管线，不依赖任何 UI。大多数和格式、压缩相关的修改都在这里，请为它补充单元测试或回归测试（`tests/regressions.rs`）。
-- `crates/ghostie`：基于 GPUI / gpui-kit 的桌面界面。界面文案需要同时更新简体中文和英文（`src/i18n.rs`）。
+- `crates/ghostie`：基于 Native Shell 的桌面界面。界面文案需要同时更新简体中文和英文（`src/i18n.rs`）。
 
 ## 提交 Pull Request
 
@@ -45,7 +45,3 @@ cargo run -p ghostie
 ## 许可证
 
 提交贡献即表示你同意你的代码以 [MIT 许可证](LICENSE) 发布。
-
-## NSH 候选开发
-
-`crates/ghostie-nsh` 是完整 NSH 界面的独立候选 workspace，平台验收完成前不替代正式发布。修改候选时，除上述现有工作区检查外，还须对候选 manifest 分别执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --locked -- -D warnings` 和 `cargo test --locked`（均加 `--manifest-path crates/ghostie-nsh/Cargo.toml`）。平台验收和当前限制记录在 [NSH_PROGRESS.md](docs/NSH_PROGRESS.md)。

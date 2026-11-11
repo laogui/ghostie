@@ -50,7 +50,7 @@ jobs:
 
       - name: Configure macOS deployment target
         if: runner.os == 'macOS'
-        run: echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
 
       - name: Configure Windows runtime
         if: runner.os == 'Windows'
@@ -88,6 +88,20 @@ jobs:
       - name: Build application
         run: cargo build -p ghostie --release --locked --target ${{ matrix.target }}
 
+      - name: Install NSH CLI
+        if: runner.os == 'macOS'
+        run: |
+          NSH_VERSION=v0.4.0 curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install NSH CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:NSH_VERSION = 'v0.4.0'
+          irm https://nsh.dev/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\nsh\bin"
+
       - name: Package macOS application
         if: runner.os == 'macOS'
         run: bash scripts/package-macos.sh '${{ matrix.target }}'
@@ -106,10 +120,56 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  linux:
+    name: Linux GTK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libfontconfig1-dev nasm
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup override set stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-linux
+          cache-on-failure: true
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Build application
+        run: cargo build -p ghostie --release --locked
+
+  msrv:
+    name: Rust 1.92
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          rustup override set 1.92.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-rust-1.92
+          cache-on-failure: true
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Build application
+        run: cargo build -p ghostie --release --locked
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, linux, msrv]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -137,7 +197,7 @@ jobs:
           - Windows x64 installer: `Ghostie-windows-x64-setup.exe`
           - Windows x64 portable: `Ghostie-windows-x64-portable.zip`
 
-          macOS packages use ad-hoc signing and are not notarized by Apple. Windows packages are not code-signed. Your system may show a security warning on first launch.
+          macOS 14 or later. Packages use ad-hoc signing and are not notarized by Apple. Windows 10 1809 or later. Windows packages are not code-signed. Your system may show a security warning on first launch.
           EOF
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             prerelease=()

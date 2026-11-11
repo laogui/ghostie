@@ -1,7 +1,7 @@
 # Ghostie 迁移到 Native Shell 的技术方案
 
 日期：2026 年 11 月 6 日  
-状态：应用功能与 UI 迁移开发完成，平台与发布验收进行中  
+状态：2026-11-11 正式入口已切换到 Native Shell，GPUI 应用已移除。下文保留为当时的迁移设计，其中“候选 / 对照入口”的描述已经过时。  
 执行记录：[NSH_PROGRESS.md](NSH_PROGRESS.md)。用户已于 2026-11-06 确认接受 macOS 14+，随后要求暂缓 CUA 排障、先完成应用开发与整个 UI 重构。
 
 目标：将 GPUI 与 gpui-kit 桌面界面迁移至 Native Shell，同时替换 UI 组件，保留现有图片处理能力与用户配置。

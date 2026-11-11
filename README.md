@@ -21,7 +21,7 @@
 
 - **完全本地**：图片不上传，不需要账号，离线可用。
 - **PNG 真无损**：基于 [oxipng](https://github.com/oxipng/oxipng)，像素级不变，只去掉多余字节。
-- **原生且轻量**：用 Rust + [GPUI](https://github.com/zed-industries/zed)（[gpui-kit](https://github.com/longbridge/gpui-kit)）绘制界面，没有 Electron、Tauri 或 WebView。
+- **原生且轻量**：用 Rust + [Native Shell](https://nsh.dev) 绘制界面，没有 Electron、Tauri 或 WebView。
 - **不会弄坏原图**：默认另存为新文件；只要实际输出路径与源文件相同（包含同格式输出或自定义目录指向原目录），覆盖原图前都会要求确认；先写临时文件再原子替换，失败也不会截断原文件。
 
 ## 下载
@@ -30,9 +30,9 @@
 
 | 平台 | 文件 |
 | --- | --- |
-| macOS（Apple 芯片） | `Ghostie-macos-arm64.dmg` |
-| macOS（Intel） | `Ghostie-macos-x64.dmg` |
-| Windows 10 / 11 x64 | `Ghostie-windows-x64-setup.exe`（安装版）或 `Ghostie-windows-x64-portable.zip`（便携版） |
+| macOS 14+（Apple 芯片） | `Ghostie-macos-arm64.dmg` |
+| macOS 14+（Intel） | `Ghostie-macos-x64.dmg` |
+| Windows 10 1809+ / 11 x64 | `Ghostie-windows-x64-setup.exe`（安装版）或 `Ghostie-windows-x64-portable.zip`（便携版） |
 | Linux | 暂无预编译包，请[从源码构建](#从源码构建) |
 
 > [!NOTE]
@@ -64,9 +64,7 @@
 
 ## 从源码构建
 
-NSH 候选应用沿用原 GPUI 的主界面布局、绿色配色、图标和中英文文案，已接通参数设置、预设、主题与语言，并复用现有压缩核心。候选运行方法见[构建文档](docs/BUILDING.md#nsh-候选应用)，进度与平台验收范围见[实施记录](docs/NSH_PROGRESS.md)。正式发布入口在验收完成前继续使用 GPUI。
-
-需要 **Rust 1.92 或更新版本**：
+需要 **Rust 1.92 或更新版本**。macOS 需要 14 或更新版本：
 
 ```bash
 git clone https://github.com/laogui/ghostie.git
@@ -97,19 +95,16 @@ brew install cmake
 <details>
 <summary><b>Linux（以 Ubuntu 24.04 为例）</b></summary>
 
-需要 fontconfig、X11 或 Wayland，以及一块可用的 Vulkan 设备：
+需要 GTK 4.14 或更新版本、fontconfig 和中文字体：
 
 ```bash
-sudo apt install -y gcc g++ pkg-config libfontconfig1-dev libwayland-dev \
-  libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev \
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev \
-  libzstd-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
-  clang cmake libgtk-3-dev fonts-noto-cjk
+sudo apt install -y gcc g++ pkg-config libgtk-4-dev libfontconfig1-dev \
+  clang cmake nasm fonts-noto-cjk
 ```
 
 </details>
 
-首次编译需要编译 GPUI、rav1e（AVIF）和 libwebp，耗时会比较长。打包、签名和发布流程见 [docs/BUILDING.md](docs/BUILDING.md)。
+首次编译需要编译 Native Shell、rav1e（AVIF）和 libwebp，耗时会比较长。打包和发布流程见 [docs/BUILDING.md](docs/BUILDING.md)。
 
 ### 配置文件
 
@@ -126,7 +121,7 @@ sudo apt install -y gcc g++ pkg-config libfontconfig1-dev libwayland-dev \
 ```
 crates/
 ├── ghostie-core/   # 图片优化管线，不依赖界面，可以单独复用
-└── ghostie/        # GPUI 桌面应用
+└── ghostie/        # Native Shell 桌面应用
 scripts/            # macOS / Windows 打包脚本
 website/            # 项目主页（静态页面）
 docs/               # 产品文档与构建说明
@@ -155,11 +150,11 @@ cargo test --workspace
 ## 致谢
 
 - [oxipng](https://github.com/oxipng/oxipng)：PNG 无损优化
-- [GPUI](https://github.com/zed-industries/zed) / [gpui-kit](https://github.com/longbridge/gpui-kit)：原生 UI 框架
+- [Native Shell](https://nsh.dev)：原生 UI 框架
 - [image](https://github.com/image-rs/image)、[fast_image_resize](https://github.com/Cykooz/fast_image_resize)、[libwebp](https://chromium.googlesource.com/webm/libwebp)、[ravif](https://github.com/kornelski/cavif-rs)：解码、缩放和编码
 
 ## 许可证
 
 [MIT](LICENSE) © Ghostie contributors
 
-第三方依赖各自保留自己的许可证（oxipng 使用 MIT，gpui-kit 和 GPUI 使用 Apache-2.0）。分发二进制前，建议用 `cargo deny check licenses` 检查整棵依赖树。
+第三方依赖各自保留自己的许可证（oxipng 使用 MIT，Native Shell 使用 Apache-2.0）。分发二进制前，建议用 `cargo deny check licenses` 检查整棵依赖树。

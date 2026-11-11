@@ -1,4 +1,4 @@
-//! The same Lucide SVGs used by the original GPUI UI (ISC license in assets/icons).
+//! Lucide SVGs for the desktop UI (ISC license in assets/icons).
 use crate::palette::{palette, Palette};
 use nsh_core::element::Image;
 use nsh_core::prelude::*;

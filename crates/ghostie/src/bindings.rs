@@ -50,7 +50,7 @@ impl Ui {
             imports: stored(vec![]),
             cache: stored(
                 tempfile::Builder::new()
-                    .prefix("ghostie-nsh-")
+                    .prefix("ghostie-")
                     .tempdir()
                     .ok()
                     .map(Arc::new),
@@ -249,7 +249,7 @@ impl Ui {
         });
         self.cache.with(|cache| {
             *cache = tempfile::Builder::new()
-                .prefix("ghostie-nsh-")
+                .prefix("ghostie-")
                 .tempdir()
                 .ok()
                 .map(Arc::new);

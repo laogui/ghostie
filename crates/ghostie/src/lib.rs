@@ -1,7 +1,6 @@
 //! Native desktop UI with framework-independent application rules.
 mod bindings;
 mod components;
-#[path = "../../ghostie/src/i18n.rs"]
 pub mod i18n;
 mod icons;
 mod jobs;
@@ -15,24 +14,21 @@ use bindings::Ui;
 use nsh_core::{keymap::When, prelude::*};
 use std::path::PathBuf;
 
-#[native_module("ghostie-preview/native")]
+#[native_module("ghostie/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.assets(assets!());
 }
-/// Separate candidate configuration until release acceptance is complete.
-pub fn candidate_config_path() -> PathBuf {
-    std::env::var_os("GHOSTIE_NSH_CONFIG")
+/// The installed app keeps the existing Ghostie config. `GHOSTIE_CONFIG` points
+/// at another file when a run must not touch that one.
+pub fn config_path() -> PathBuf {
+    std::env::var_os("GHOSTIE_CONFIG")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            ghostie_core::config_dir()
-                .with_file_name("ghostie-nsh-preview")
-                .join("config.json")
-        })
+        .unwrap_or_else(ghostie_core::config_file_path)
 }
 #[component]
 pub fn App() -> impl IntoElement {
-    let path = candidate_config_path();
+    let path = config_path();
     render(ghostie_core::load_config_from(&path), Some(path))
 }
 fn render(config: ghostie_core::AppConfig, path: Option<PathBuf>) -> impl IntoElement {

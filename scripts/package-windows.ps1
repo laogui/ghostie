@@ -8,17 +8,34 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 
 $binary = Join-Path (Get-Location) "target/$Target/release/ghostie.exe"
 if (!(Test-Path $binary)) { throw "Build the release binary first: $binary" }
+$nsh = Get-Command nsh -ErrorAction SilentlyContinue
+if (!$nsh) { throw 'Packaging requires NSH CLI 0.4.0 on PATH.' }
+$nshVersion = & nsh --version
+if ($nshVersion -notlike 'nsh 0.4.0 *') { throw "Packaging requires NSH CLI 0.4.0, found: $nshVersion" }
+
 $metadataJson = & cargo metadata --no-deps --format-version 1 --locked
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
 $metadata = $metadataJson | ConvertFrom-Json
 $version = ($metadata.packages | Where-Object name -eq 'ghostie').version
+
+$stage = Join-Path (Get-Location) 'target/nsh-package'
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+& nsh package crates/ghostie --target windows --out $stage --name Ghostie --id com.geekg.ghostie --app-version $version
+if ($LASTEXITCODE -ne 0) { throw 'nsh package failed' }
+
+$runner = Get-ChildItem $stage -Recurse -Filter '*.exe' | Where-Object { $_.Directory.Name -ne 'bin' } | Select-Object -First 1
+if (!$runner) { throw 'NSH did not produce a Windows executable' }
+$portable = $runner.Directory.FullName
+$bundle = Join-Path $portable 'nsh'
+if (!(Test-Path $bundle)) { throw "NSH resource directory is missing: $bundle" }
+Copy-Item $binary $runner.FullName -Force
+Copy-Item LICENSE (Join-Path $portable 'LICENSE.txt') -Force
+
 $dist = Join-Path (Get-Location) 'dist'
-$portable = Join-Path (Get-Location) 'target/package-windows/Ghostie'
-if (Test-Path $portable) { Remove-Item -Recurse -Force $portable }
-New-Item -ItemType Directory -Force $dist, $portable | Out-Null
-Copy-Item $binary (Join-Path $portable 'Ghostie.exe')
-Copy-Item LICENSE (Join-Path $portable 'LICENSE.txt')
-Compress-Archive -Path $portable -DestinationPath (Join-Path $dist 'Ghostie-windows-x64-portable.zip') -Force
+New-Item -ItemType Directory -Force $dist | Out-Null
+$zip = Join-Path $dist 'Ghostie-windows-x64-portable.zip'
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $zip -Force
 
 $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($iscc) {

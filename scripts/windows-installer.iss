@@ -10,7 +10,7 @@ DefaultGroupName=Ghostie
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
 DisableProgramGroupPage=yes
 LicenseFile={#SourceDir}\LICENSE.txt
 SetupIconFile=..\assets\icon.ico
@@ -26,8 +26,7 @@ CloseApplications=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\Ghostie.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Ghostie"; Filename: "{app}\Ghostie.exe"
