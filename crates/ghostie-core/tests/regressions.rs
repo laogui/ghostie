@@ -516,6 +516,294 @@ fn icc_profile_survives_png_and_webp_conversion() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Compact Display P3 v4 profile (480 bytes) from
+/// saucecontrol/Compact-ICC-Profiles, dedicated to the public domain under CC0.
+/// Description string is `sP3`, not sRGB, so a surviving profile is distinguishable
+/// from a decoder that invents an sRGB chunk.
+const DISPLAY_P3_V4_ICC: &[u8] = &[
+    0, 0, 1, 224, 108, 99, 109, 115, 4, 32, 0, 0, 109, 110, 116, 114, 82, 71, 66, 32, 88, 89, 90,
+    32, 7, 226, 0, 3, 0, 20, 0, 9, 0, 14, 0, 29, 97, 99, 115, 112, 77, 83, 70, 84, 0, 0, 0, 0, 115,
+    97, 119, 115, 99, 116, 114, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 246, 214, 0, 1, 0, 0,
+    0, 0, 211, 45, 104, 97, 110, 100, 195, 55, 58, 206, 87, 248, 86, 203, 161, 75, 216, 122, 87,
+    171, 16, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 10, 100, 101, 115, 99, 0, 0, 0, 252, 0, 0, 0, 34, 99, 112, 114, 116, 0,
+    0, 1, 32, 0, 0, 0, 34, 119, 116, 112, 116, 0, 0, 1, 68, 0, 0, 0, 20, 99, 104, 97, 100, 0, 0, 1,
+    88, 0, 0, 0, 44, 114, 88, 89, 90, 0, 0, 1, 132, 0, 0, 0, 20, 103, 88, 89, 90, 0, 0, 1, 152, 0,
+    0, 0, 20, 98, 88, 89, 90, 0, 0, 1, 172, 0, 0, 0, 20, 114, 84, 82, 67, 0, 0, 1, 192, 0, 0, 0,
+    32, 103, 84, 82, 67, 0, 0, 1, 192, 0, 0, 0, 32, 98, 84, 82, 67, 0, 0, 1, 192, 0, 0, 0, 32, 109,
+    108, 117, 99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 12, 101, 110, 85, 83, 0, 0, 0, 6, 0, 0, 0, 28,
+    0, 115, 0, 80, 0, 51, 0, 0, 109, 108, 117, 99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 12, 101, 110,
+    85, 83, 0, 0, 0, 6, 0, 0, 0, 28, 0, 67, 0, 67, 0, 48, 0, 0, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0,
+    246, 214, 0, 1, 0, 0, 0, 0, 211, 45, 115, 102, 51, 50, 0, 0, 0, 0, 0, 1, 12, 66, 0, 0, 5, 222,
+    255, 255, 243, 37, 0, 0, 7, 147, 0, 0, 253, 144, 255, 255, 251, 161, 255, 255, 253, 162, 0, 0,
+    3, 220, 0, 0, 192, 110, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 131, 223, 0, 0, 61, 191, 255, 255,
+    255, 187, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 74, 191, 0, 0, 177, 55, 0, 0, 10, 185, 88, 89, 90,
+    32, 0, 0, 0, 0, 0, 0, 40, 56, 0, 0, 17, 10, 0, 0, 200, 185, 112, 97, 114, 97, 0, 0, 0, 0, 0, 3,
+    0, 0, 0, 2, 102, 105, 0, 0, 242, 167, 0, 0, 13, 89, 0, 0, 19, 208, 0, 0, 10, 91,
+];
+
+fn read_icc(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageDecoder;
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap()
+        .icc_profile()
+        .unwrap()
+}
+
+fn png_chunk_names(bytes: &[u8]) -> Vec<[u8; 4]> {
+    let mut names = Vec::new();
+    let mut pos = 8;
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let mut name = [0; 4];
+        name.copy_from_slice(&bytes[pos + 4..pos + 8]);
+        names.push(name);
+        if &name == b"IEND" {
+            break;
+        }
+        pos = pos.saturating_add(12).saturating_add(len);
+    }
+    names
+}
+
+fn jpeg_with_icc(icc: &[u8]) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+        .encode(
+            &[180u8; 16 * 12 * 3],
+            16,
+            12,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    let mut payload = b"ICC_PROFILE\0".to_vec();
+    payload.extend_from_slice(&[1, 1]);
+    payload.extend_from_slice(icc);
+    let mut segment = vec![0xFF, 0xE2];
+    segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    segment.extend(payload);
+    // Also a bulky comment, so stripping still has something to remove.
+    let mut comment = b"Ghostie comment".to_vec();
+    comment.extend(std::iter::repeat_n(b'x', 2000));
+    let mut com = vec![0xFF, 0xFE];
+    com.extend_from_slice(&((comment.len() + 2) as u16).to_be_bytes());
+    com.extend(comment);
+    jpeg.splice(2..2, segment);
+    jpeg.splice(2..2, com);
+    jpeg
+}
+
+fn png_with_icc(icc: &[u8]) -> Vec<u8> {
+    let mut png = Vec::new();
+    {
+        use image::ImageEncoder;
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc.to_vec()).unwrap();
+        encoder
+            .write_image(
+                &[40u8; 16 * 12 * 4],
+                16,
+                12,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+    }
+    png
+}
+
+fn webp_with_icc(icc: &[u8]) -> Vec<u8> {
+    let encoded = webp::Encoder::from_rgba(&[90u8; 16 * 12 * 4], 16, 12)
+        .encode(100.0)
+        .to_vec();
+    embed_webp_icc(&encoded, icc, 16, 12).unwrap()
+}
+
+#[test]
+fn explicit_same_format_quality_reencodes_and_may_keep_the_original() {
+    let dir = scratch("explicit-quality");
+
+    let jpeg_in = dir.join("photo.jpg");
+    let jpeg = jpeg_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&jpeg_in, &jpeg).unwrap();
+    let reencoded = optimize_file(
+        &jpeg_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Jpeg,
+            jpeg_quality: 40,
+            add_suffix: true,
+            keep_original_if_bigger: false,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_ne!(
+        reencoded.action,
+        OutcomeAction::Copied,
+        "an explicit JPEG quality must re-encode, not copy"
+    );
+    let jpeg_out = fs::read(&reencoded.output).unwrap();
+    assert_ne!(jpeg_out, jpeg);
+    assert_eq!(
+        sniff_format(&jpeg_out, &reencoded.output),
+        Some(ImageFormat::Jpeg)
+    );
+    assert_eq!(read_icc(&jpeg_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    // Same-format re-encoding is optional: a quality-100 WebP is already tight,
+    // so re-encoding it (and embedding its ICC) does not shrink, and the
+    // original bytes are kept.
+    let tight = webp_with_icc(DISPLAY_P3_V4_ICC);
+    let tight_in = dir.join("tight.webp");
+    fs::write(&tight_in, &tight).unwrap();
+    let kept = optimize_file(
+        &tight_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Webp,
+            webp_quality: 100,
+            suffix: "-tight".into(),
+            keep_original_if_bigger: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert!(
+        kept.action.kept_original(),
+        "a larger same-format re-encode must fall back, got {:?}",
+        kept.action
+    );
+    assert_eq!(fs::read(&kept.output).unwrap(), tight);
+    assert_eq!(kept.new_size, tight.len() as u64);
+
+    let webp_in = dir.join("photo.webp");
+    let webp = webp_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&webp_in, &webp).unwrap();
+    let web = optimize_file(
+        &webp_in,
+        &OptimizeOptions {
+            save_mode: SaveMode::Original,
+            add_subfolder: false,
+            suffix: "-web".into(),
+            resize_width: 0,
+            resize_height: 0,
+            ..OptimizeOptions::web()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_ne!(
+        web.action,
+        OutcomeAction::Copied,
+        "an explicit WebP output must re-encode even when no resize applies"
+    );
+    let webp_out = fs::read(&web.output).unwrap();
+    assert_ne!(webp_out, webp);
+    assert_eq!(read_icc(&webp_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    // Keep Original still copies a format with no lossless optimizer.
+    let original = optimize_file(
+        &webp_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(original.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&original.output).unwrap(), webp);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explicit_avif_without_resize_is_copied() {
+    let dir = scratch("avif-copy");
+    let input = dir.join("photo.avif");
+    // A minimal ftyp the sniffer accepts. The copy path must not try to decode it.
+    let mut avif = vec![0, 0, 0, 24];
+    avif.extend_from_slice(b"ftypavif");
+    avif.extend_from_slice(&[0, 0, 0, 0]);
+    avif.extend_from_slice(b"avifmif1");
+    avif.extend_from_slice(b"not-a-real-payload");
+    fs::write(&input, &avif).unwrap();
+
+    let copied = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Avif,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(copied.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&copied.output).unwrap(), avif);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn strip_all_keeps_color_profiles() {
+    let dir = scratch("strip-color");
+    let extreme = OptimizeOptions {
+        add_suffix: true,
+        zopfli: false,
+        ..OptimizeOptions::extreme()
+    };
+
+    let jpeg_in = dir.join("p3.jpg");
+    let jpeg = jpeg_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&jpeg_in, &jpeg).unwrap();
+    let jpeg_result = optimize_file(&jpeg_in, &extreme, &|_| {}).unwrap();
+    assert_eq!(jpeg_result.action, OutcomeAction::Optimized);
+    let jpeg_out = fs::read(&jpeg_result.output).unwrap();
+    assert!(jpeg_out.windows(11).any(|w| w == b"ICC_PROFILE"));
+    assert_eq!(read_icc(&jpeg_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+    assert!(
+        !jpeg_out.windows(15).any(|w| w == b"Ghostie comment"),
+        "non-color metadata should still be stripped"
+    );
+
+    let png_in = dir.join("p3.png");
+    let png = png_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&png_in, &png).unwrap();
+    let png_result = optimize_file(&png_in, &extreme, &|_| {}).unwrap();
+    let png_out = fs::read(&png_result.output).unwrap();
+    let names = png_chunk_names(&png_out);
+    assert!(
+        names.iter().any(|name| name == b"iCCP"),
+        "extreme PNG lost iCCP: {names:?}"
+    );
+    assert_eq!(read_icc(&png_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    let webp_in = dir.join("p3.webp");
+    fs::write(&webp_in, webp_with_icc(DISPLAY_P3_V4_ICC)).unwrap();
+    let web = OptimizeOptions {
+        save_mode: SaveMode::Original,
+        add_subfolder: false,
+        add_suffix: true,
+        resize_width: 0,
+        resize_height: 0,
+        ..OptimizeOptions::web()
+    };
+    let web_result = optimize_file(&webp_in, &web, &|_| {}).unwrap();
+    let webp_out = fs::read(&web_result.output).unwrap();
+    assert!(
+        webp_out.windows(4).any(|w| w == b"ICCP"),
+        "web preset dropped the WebP ICCP chunk"
+    );
+    assert_eq!(read_icc(&webp_out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn sixteen_bit_png_stays_sixteen_bit_when_resized() {
     let dir = scratch("sixteen");

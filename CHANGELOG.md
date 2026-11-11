@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 显式选择 JPEG 或 WebP 输出时，即使源文件已是该格式，也会按对应画质重新编码。「保持原格式」仍走原来的无损清理或原样复制。同格式重编码属于可选优化，结果不比原图小时会按「结果变大时保留原图」回退。AVIF 原图暂不能解码，显式选择 AVIF 且不缩放时仍原样复制。
+- 「清除全部元数据」不再删除色彩信息：PNG 保留 iCCP、sRGB、cICP、gAMA、cHRM，JPEG 保留 ICC，重新编码为 PNG、JPEG 或 WebP 时也保留 ICC。导出为 AVIF 时暂不保留 ICC（当前编码器不能写入色彩配置）。iPhone 和 Mac 的 Display P3 图片不会因为清除元数据而发灰。
 ### 变更
 
 - 桌面界面改为 Native Shell，不再使用 GPUI。macOS 最低版本为 14.0，Windows 最低版本为 10 1809。配置文件路径不变。

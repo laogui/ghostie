@@ -83,11 +83,6 @@ impl ImageFormat {
             .and_then(|e| e.to_str())
             .and_then(Self::from_extension)
     }
-
-    /// Formats whose encoder in this build is lossy.
-    pub fn is_lossy_output(self) -> bool {
-        matches!(self, Self::Jpeg | Self::Webp | Self::Avif)
-    }
 }
 
 pub fn sniff_format(bytes: &[u8], path: &Path) -> Option<ImageFormat> {
@@ -262,7 +257,8 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 /// What actually happened to one file, for the result label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeAction {
-    /// Same format, optimized bytes written (PNG via oxipng, JPEG metadata strip).
+    /// Same format, optimized bytes written (PNG via oxipng, JPEG metadata
+    /// strip, or a same-format lossy re-encode the user asked for).
     Optimized,
     /// Written in another format.
     Converted,
@@ -315,9 +311,9 @@ pub enum WritePlan {
 
 /// Decide what to do with the produced bytes.
 ///
-/// The "结果更大时保留原图" fallback only applies to pure optimization. A
-/// requested resize or format change is the output the user asked for, so it
-/// is written even when it ends up larger.
+/// The "结果更大时保留原图" fallback applies to optional optimization, including
+/// a same-format quality re-encode. A requested resize or format change is
+/// written even when it ends up larger.
 pub fn plan_write(
     original_len: u64,
     produced_len: u64,
@@ -648,7 +644,16 @@ fn produce_bytes(
     let resize_target = planned_resize(width, height, options);
     let resizing = resize_target.is_some();
 
-    if !converting && !resizing {
+    // An explicit JPEG or WebP choice re-encodes at that format's quality even
+    // when the source is already that format. AVIF input is not decoded here,
+    // so an explicit AVIF output of an AVIF file is copied unless it is also
+    // resized. `OutputFormat::Original` stays lossless or a copy. The re-encode
+    // is optional: `plan_write` may still keep the original when it does not shrink.
+    let explicit_lossy = options.output_format != crate::OutputFormat::Original
+        && matches!(concrete, ImageFormat::Jpeg | ImageFormat::Webp)
+        && sniffed == concrete;
+
+    if !converting && !resizing && !explicit_lossy {
         return match sniffed {
             ImageFormat::Png => {
                 progress(0.45);
@@ -677,8 +682,8 @@ fn produce_bytes(
                 })
             }
             _ => {
-                // No lossless optimizer for this format: copy it rather than
-                // silently re-encoding with loss.
+                // No lossless optimizer for this format, and the user did not
+                // ask for a lossy re-encode: copy rather than losing quality.
                 if sniffed != ImageFormat::Avif {
                     image::load_from_memory(original)?;
                 }
@@ -702,8 +707,8 @@ fn produce_bytes(
         return Err(Error::Message(
             current_locale()
                 .pick(
-                    "当前版本暂不支持解码 AVIF 原图进行缩放或格式转换（支持将其他格式导出为 AVIF）。如需原样复制，请设为「保持原格式」且宽高填 0。",
-                    "Decoding AVIF inputs for resizing or format conversion is not supported (exporting other formats to AVIF is supported). Choose \"Keep Original\" format with 0×0 dimensions to copy as-is.",
+                    "当前版本暂不支持解码 AVIF 原图进行缩放或转为其他格式（支持将其他格式导出为 AVIF）。不缩放时会原样复制。",
+                    "Decoding AVIF inputs for resizing or converting to another format is not supported (exporting other formats to AVIF is supported). Without a resize, the file is copied as-is.",
                 )
                 .into(),
         ));
@@ -712,11 +717,9 @@ fn produce_bytes(
 
     progress(0.32);
     let decoded = decode_oriented(original)?;
-    let icc = if options.strip == StripMode::All {
-        None
-    } else {
-        decoded.icc
-    };
+    // Every strip mode keeps the ICC profile. Dropping it makes Display P3
+    // photos from phones render gray, which is a color change, not cleanup.
+    let icc = decoded.icc;
     let image = decoded.image;
     let (src_w, src_h) = (image.width(), image.height());
     // Orientation may swap the axes, so plan the resize on the rotated size.
@@ -747,14 +750,18 @@ fn produce_bytes(
     progress(0.8);
     let action = if converting {
         OutcomeAction::Converted
-    } else {
+    } else if resizing {
         OutcomeAction::Resized
+    } else {
+        OutcomeAction::Optimized
     };
     Ok(Produced {
         bytes,
         width: dst_w,
         height: dst_h,
-        transformed: true,
+        // A same-format quality re-encode is optional, so a larger result can
+        // still fall back to the original. A resize or format change cannot.
+        transformed: converting || resizing,
         action,
     })
 }
@@ -1021,9 +1028,8 @@ fn flatten_on_white(rgba: &[u8]) -> Vec<u8> {
 /// Remove JPEG metadata segments without touching the compressed scan data.
 ///
 /// Kept: JFIF (APP0), Adobe (APP14, it changes how colors decode), and the
-/// ICC profile unless `strip` is `All`. EXIF is dropped, except that a
-/// minimal EXIF block carrying the orientation is written back so photos do
-/// not turn sideways.
+/// ICC profile. EXIF is dropped, except that a minimal EXIF block carrying
+/// the orientation is written back so photos do not turn sideways.
 pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Error> {
     let corrupt = || {
         Error::Message(
@@ -1088,7 +1094,7 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
                 }
                 false
             }
-            0xE2 => strip != StripMode::All && data.starts_with(b"ICC_PROFILE\0"),
+            0xE2 => data.starts_with(b"ICC_PROFILE\0"),
             0xEE => true,
             0xE3..=0xED | 0xEF | 0xFE => false,
             _ => true,
@@ -1129,7 +1135,11 @@ pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<
     oxipng_opts.strip = match options.strip {
         StripMode::None => oxipng::StripChunks::None,
         StripMode::Safe => oxipng::StripChunks::Safe,
-        StripMode::All => oxipng::StripChunks::All,
+        // "All" still keeps the chunks that decide how colors are displayed.
+        // oxipng's `All` drops iCCP, which turns Display P3 PNGs gray.
+        StripMode::All => oxipng::StripChunks::Keep(oxipng::indexset! {
+            *b"iCCP", *b"sRGB", *b"cICP", *b"gAMA", *b"cHRM",
+        }),
     };
     oxipng_opts.interlace = Some(matches!(options.interlace, InterlaceMode::Adam7));
     if options.zopfli {
