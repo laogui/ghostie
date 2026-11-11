@@ -712,11 +712,9 @@ fn produce_bytes(
 
     progress(0.32);
     let decoded = decode_oriented(original)?;
-    let icc = if options.strip == StripMode::All {
-        None
-    } else {
-        decoded.icc
-    };
+    // Every strip mode keeps the ICC profile. Dropping it makes Display P3
+    // photos from phones render gray, which is a color change, not cleanup.
+    let icc = decoded.icc;
     let image = decoded.image;
     let (src_w, src_h) = (image.width(), image.height());
     // Orientation may swap the axes, so plan the resize on the rotated size.
@@ -1021,9 +1019,8 @@ fn flatten_on_white(rgba: &[u8]) -> Vec<u8> {
 /// Remove JPEG metadata segments without touching the compressed scan data.
 ///
 /// Kept: JFIF (APP0), Adobe (APP14, it changes how colors decode), and the
-/// ICC profile unless `strip` is `All`. EXIF is dropped, except that a
-/// minimal EXIF block carrying the orientation is written back so photos do
-/// not turn sideways.
+/// ICC profile. EXIF is dropped, except that a minimal EXIF block carrying
+/// the orientation is written back so photos do not turn sideways.
 pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Error> {
     let corrupt = || {
         Error::Message(
@@ -1088,7 +1085,7 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
                 }
                 false
             }
-            0xE2 => strip != StripMode::All && data.starts_with(b"ICC_PROFILE\0"),
+            0xE2 => data.starts_with(b"ICC_PROFILE\0"),
             0xEE => true,
             0xE3..=0xED | 0xEF | 0xFE => false,
             _ => true,
@@ -1129,7 +1126,11 @@ pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<
     oxipng_opts.strip = match options.strip {
         StripMode::None => oxipng::StripChunks::None,
         StripMode::Safe => oxipng::StripChunks::Safe,
-        StripMode::All => oxipng::StripChunks::All,
+        // "All" still keeps the chunks that decide how colors are displayed.
+        // oxipng's `All` drops iCCP, which turns Display P3 PNGs gray.
+        StripMode::All => oxipng::StripChunks::Keep(oxipng::indexset! {
+            *b"iCCP", *b"sRGB", *b"cICP", *b"gAMA", *b"cHRM",
+        }),
     };
     oxipng_opts.interlace = Some(matches!(options.interlace, InterlaceMode::Adam7));
     if options.zopfli {

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 「清除全部元数据」不再删除色彩信息：PNG 保留 iCCP、sRGB、cICP、gAMA、cHRM，JPEG 保留 ICC，重新编码为 PNG、JPEG 或 WebP 时也保留 ICC。导出为 AVIF 时暂不保留 ICC（当前编码器不能写入色彩配置）。iPhone 和 Mac 的 Display P3 图片不会因为清除元数据而发灰。
+
 ### 改进
 
 - 统一批处理、队列阶段、弹层与提示横幅的状态机，切换界面语言时实时刷新提示文案，任务停止完成后自动清除停止提示。

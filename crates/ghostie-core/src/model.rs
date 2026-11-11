@@ -90,7 +90,8 @@ pub enum StripMode {
     None,
     /// Drop metadata that does not affect pixels (text, timestamps, …).
     Safe,
-    /// Drop every ancillary chunk. Re-encoded formats drop metadata too.
+    /// Drop metadata that does not affect display. Color information (ICC,
+    /// sRGB, cICP, gAMA, cHRM) is kept, so wide-gamut photos do not shift.
     All,
 }
 
