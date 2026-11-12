@@ -1,5 +1,6 @@
-# Cargo build output. Debug and release bundles live under here too.
-/target
+# Cargo build output, including a target/ created inside a crate.
+# Debug and release bundles live under here too.
+target/
 **/*.rs.bk
 
 # OS junk

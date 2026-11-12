@@ -1,6 +1,7 @@
 //! Native desktop UI with framework-independent application rules.
 mod bindings;
 mod components;
+mod form;
 pub mod i18n;
 mod icons;
 mod jobs;

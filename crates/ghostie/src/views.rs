@@ -2,8 +2,10 @@
 use crate::{
     bindings::Ui,
     components::*,
-    i18n::{self, UiStrings},
+    form::*,
+    i18n,
     icons::icon,
+    icons::theme_icon,
     model::{Model, Section, Status},
     palette::palette,
 };
@@ -11,7 +13,7 @@ use ghostie_core::{
     InterlaceMode, LanguagePreference, OutputFormat, Preset, SaveMode, StripMode, ThemePreference,
     ThreadSetting,
 };
-use nsh_base::SelectItem;
+use nsh_base::{theme, SelectItem};
 use nsh_core::prelude::*;
 
 fn finished(m: &Model) -> bool {
@@ -932,8 +934,8 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
     view()
         .test_id("settings-sheet")
         .flex_1()
-        .min_h(px(0.0))
-        .bg(move || rgb(palette().bg))
+        .min_h_0()
+        .bg(move || theme().background)
         .child(dynamic(move || {
             let current = section.get();
             let index = if current == Section::Compression {
@@ -942,247 +944,224 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
                 1
             };
             let (x, y) = ui.scrolls.with(|p| p[index]);
-            // The scroll view paints past its siblings. Keep the chrome inside
-            // the scroller and sticky so it stays above the moving cards.
+            // The scroll view paints past its siblings. Keep the header inside
+            // the scroller and sticky so it stays above the moving groups.
             scroll()
                 .test_id("settings-scroll")
                 .flex_1()
-                .min_h(px(0.0))
+                .min_h_0()
                 .content_offset(point(px(x), px(y)))
                 .on_scroll(move |e: &ScrollEvent| {
                     ui.scrolls.with(|p| p[index] = (e.offset.x.0, e.offset.y.0))
                 })
-                .child(
-                    view()
-                        .test_id("settings-header")
-                        .sticky()
-                        .top(px(0.0))
-                        .z_index(2)
-                        .w_full()
-                        .h(px(44.0))
-                        .flex_shrink_0()
-                        .px(px(16.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(move || rgb(palette().border))
-                        .bg(move || rgb(palette().card))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(icon("settings", 16.0, |p| p.text))
-                                .child(
-                                    label(ui, |s| s.settings_title)
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                ),
-                        )
-                        .child(
-                            button(
-                                ui,
-                                "close-settings",
-                                |s| s.close_settings,
-                                move || ui.settings(false),
-                            )
-                            .disabled(false)
-                            .child(icon("x", 16.0, |p| p.muted)),
-                        ),
-                )
-                .child(
-                    view()
-                        .test_id("settings-navigation")
-                        .sticky()
-                        .top(px(44.0))
-                        .z_index(2)
-                        .w_full()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .px(px(16.0))
-                        .gap(px(16.0))
-                        .bg(move || rgb(palette().card))
-                        .border_b_1()
-                        .border_color(move || rgb(palette().border))
-                        .children(
-                            [
-                                (
-                                    Section::Compression,
-                                    "settings-compression",
-                                    (|s: &UiStrings| s.settings_compression_output)
-                                        as fn(&UiStrings) -> &'static str,
-                                ),
-                                (
-                                    Section::General,
-                                    "settings-general",
-                                    (|s: &UiStrings| s.settings_general)
-                                        as fn(&UiStrings) -> &'static str,
-                                ),
-                            ]
-                            .into_iter()
-                            .map(move |(value, id, pick)| {
-                                nsh_base::button()
-                                    .identified(id)
-                                    .py(px(8.0))
-                                    .border_b(px(2.0))
-                                    .border_color(move || {
-                                        rgb(if ui.state.with(|m| m.section == value) {
-                                            palette().accent
-                                        } else {
-                                            palette().card
-                                        })
-                                    })
-                                    .on_press(move || ui.section(value))
-                                    .child(
-                                        label(ui, pick).font_weight(FontWeight::MEDIUM).text_color(
-                                            move || {
-                                                rgb(if ui.state.with(|m| m.section == value) {
-                                                    palette().accent
-                                                } else {
-                                                    palette().muted
-                                                })
-                                            },
-                                        ),
-                                    )
-                            }),
-                        ),
-                )
+                .child(settings_header(ui))
                 .child(notice(ui))
-                .child(
-                    view()
-                        .px(px(16.0))
-                        .pt(px(8.0))
-                        .pb(px(16.0))
-                        .gap(px(8.0))
-                        .child(if current == Section::Compression {
-                            compression(ui).into_element()
-                        } else {
-                            general(ui).into_element()
-                        }),
-                )
+                .child(view().p_4().child(if current == Section::Compression {
+                    compression(ui).into_element()
+                } else {
+                    general(ui).into_element()
+                }))
         }))
 }
-fn preset_bar(ui: Ui) -> impl IntoElement {
+/// The sheet header: its title and close button, then the two categories as
+/// tabs. The selected tab is marked by its own surface, not an underline.
+fn settings_header(ui: Ui) -> impl IntoElement {
     view()
-        .test_id("preset-bar")
-        .gap(px(8.0))
+        .test_id("settings-header")
+        .sticky()
+        .top_0()
+        .z_index(2)
+        .w_full()
         .flex_shrink_0()
-        .child(label(ui, |s| s.presets_title).font_weight(FontWeight::MEDIUM))
+        .gap_2()
+        .ps_4()
+        .pe_3()
+        .pt_2()
+        .pb_2()
+        .border_b_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().card)
         .child(
             view()
                 .flex_row()
-                .flex_wrap()
-                .gap(px(8.0))
                 .items_center()
+                .justify_between()
                 .child(
-                    view()
-                        .test_id("preset-tabs")
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(4.0))
-                        .p(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(move || rgb(palette().track))
-                        .child(each(
-                            move || ui.state.with(|m| m.config.presets.clone()),
-                            |p| p.id.clone(),
-                            move |preset, _| {
-                                let id = preset.get().id;
-                                let select_id = id.clone();
-                                let rename_id = id.clone();
-                                let editing_id = id.clone();
-                                let active_id = id.clone();
-                                let editing = computed(move || {
-                                    ui.state.with(|m| {
-                                        m.editing_preset.as_deref() == Some(editing_id.as_str())
-                                    })
-                                });
-                                let active = computed(move || {
-                                    ui.state.with(|m| m.config.active_preset_id == active_id)
-                                });
-                                view()
-                                    .h(px(32.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .px(px(8.0))
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(move || {
-                                        rgb(if active.get() {
-                                            palette().border
-                                        } else {
-                                            palette().track
-                                        })
-                                    })
-                                    .bg(move || {
-                                        rgb(if active.get() {
-                                            palette().card
-                                        } else {
-                                            palette().track
-                                        })
-                                    })
-                                    .child(dynamic(move || {
-                                        if editing.get() {
-                                            rename_input(ui).into_element()
-                                        } else {
-                                            let pick = select_id.clone();
-                                            nsh_base::button()
-                                                .identified(&format!("preset-tab-{pick}"))
-                                                .px(px(4.0))
-                                                .py(px(2.0))
-                                                .disabled(move || ui.locked())
-                                                .on_press(move || ui.switch_preset(pick.clone()))
-                                                .child(
-                                                    text(move || {
-                                                        let p = preset.get();
-                                                        ui.state.with(|m| {
-                                                            p.display_name(m.locale()).to_owned()
-                                                        })
-                                                    })
-                                                    .text_size(px(14.0))
-                                                    .text_color(move || {
-                                                        rgb(if active.get() {
-                                                            palette().accent
-                                                        } else {
-                                                            palette().text
-                                                        })
-                                                    }),
-                                                )
-                                                .into_element()
-                                        }
-                                    }))
-                                    .child(dynamic(move || {
-                                        if active.get() && !editing.get() {
-                                            let id = rename_id.clone();
-                                            icon_button(
-                                                ui,
-                                                &format!("edit-{id}"),
-                                                "pencil",
-                                                |s| s.edit_preset_tooltip,
-                                                move || ui.begin_rename(id.clone()),
-                                            )
-                                            .disabled(move || preset.get().builtin)
-                                            .into_element()
-                                        } else {
-                                            view().hidden().into_element()
-                                        }
-                                    }))
-                            },
-                        )),
+                    text(move || strings(ui).settings_title)
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().card_foreground),
                 )
-                .child(
-                    button(
-                        ui,
-                        "add-preset",
-                        |s| s.new_preset_action,
-                        move || ui.new_preset(),
-                    )
-                    .h(px(32.0))
-                    .child(icon("plus", 16.0, |p| p.text)),
-                ),
+                .child(ghost_icon_button(
+                    ui,
+                    "close-settings",
+                    "x",
+                    |s| s.close_settings,
+                    move || ui.settings(false),
+                )),
         )
-        .child(hint(ui, |s| s.autosave_hint))
+        .child(
+            nsh_base::tabs()
+                .identified("settings-navigation")
+                .flex_row()
+                .gap_1()
+                .child(settings_tab(
+                    ui,
+                    Section::Compression,
+                    "settings-compression",
+                    |s| s.settings_compression_output,
+                ))
+                .child(settings_tab(
+                    ui,
+                    Section::General,
+                    "settings-general",
+                    |s| s.settings_general,
+                )),
+        )
+}
+fn settings_tab(ui: Ui, value: Section, id: &'static str, pick: Pick) -> impl IntoElement {
+    let selected = move || ui.state.with(|m| m.section == value);
+    nsh_base::tab()
+        .identified(id)
+        .selected(selected)
+        .on_press(move |_: &()| ui.section(value))
+        .px_3()
+        .py_1()
+        .rounded_lg()
+        .hover(|s| s.bg(move || theme().secondary))
+        .selected_style(|s| s.bg(move || theme().secondary))
+        .child(
+            text(move || pick(strings(ui)))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if selected() {
+                        theme().card_foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
+}
+fn compression(ui: Ui) -> impl IntoElement {
+    view()
+        .gap_6()
+        .child(preset_section(ui))
+        .child(compress_section(ui))
+        .child(resize_section(ui))
+        .child(output_section(ui))
+        .child(advanced_section(ui))
+}
+/// The active preset is a choice from a list, so it is a select. Creating,
+/// renaming, restoring and deleting are secondary commands of that preset,
+/// so they live in one visible menu beside it.
+fn preset_section(ui: Ui) -> impl IntoElement {
+    let editing = computed(move || ui.state.with(|m| m.editing_preset.is_some()));
+    section(ui, |s| s.presets_title)
+        .test_id("preset-bar")
+        .child(
+            group().child(
+                row(false)
+                    .child(described(
+                        ui,
+                        |s| s.active_preset_label,
+                        |s| s.autosave_hint,
+                        None,
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .child(dynamic(move || {
+                                if editing.get() {
+                                    rename_input(ui).into_element()
+                                } else {
+                                    preset_select(ui).into_element()
+                                }
+                            }))
+                            .child(preset_menu(ui)),
+                    ),
+            ),
+        )
+}
+fn preset_select(ui: Ui) -> impl IntoElement {
+    select(
+        ui,
+        "preset-select",
+        |s| s.active_preset_label,
+        move || {
+            ui.state.with(|m| {
+                m.config
+                    .presets
+                    .iter()
+                    .map(|p| SelectItem::new(p.id.clone(), p.display_name(m.locale()).to_owned()))
+                    .collect()
+            })
+        },
+        move || ui.state.with(|m| m.config.active_preset_id.clone()),
+        move |id| ui.switch_preset(id),
+    )
+}
+fn preset_menu(ui: Ui) -> impl IntoElement {
+    let builtin = move || ui.state.with(|m| m.config.active().builtin);
+    let pristine = move || {
+        ui.state.with(|m| {
+            Preset::reference_options_for_id(&m.config.active_preset_id).unwrap_or_default()
+                == *m.options()
+        })
+    };
+    nsh_base::menu()
+        .align(nsh_core::overlay::Align::End)
+        .offset(px(4.0))
+        .on_open(move || ui.state.update(|m| m.menu_open = true))
+        .on_close(move || ui.state.update(|m| m.menu_open = false))
+        .popup_class(POPUP_CLASS)
+        .trigger(
+            view()
+                .test_id("preset-menu")
+                .label(move || strings(ui).preset_actions)
+                .size_7()
+                .rounded_lg()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(move || theme().secondary))
+                .active(|s| s.bg(move || theme().muted))
+                .child(theme_icon("ellipsis", |t| t.muted_foreground)),
+        )
+        .child(menu_item(
+            ui,
+            "add-preset",
+            |s| s.new_preset_action,
+            move || ui.locked(),
+            move || ui.new_preset(),
+        ))
+        .child(menu_item(
+            ui,
+            "rename-preset",
+            |s| s.edit_preset_tooltip,
+            move || ui.locked() || builtin(),
+            move || {
+                let id = ui.state.with(|m| m.config.active_preset_id.clone());
+                ui.begin_rename(id);
+            },
+        ))
+        .child(menu_item(
+            ui,
+            "reset-preset",
+            |s| s.reset_preset_action,
+            move || ui.locked() || pristine(),
+            move || reset_active(ui),
+        ))
+        .child(menu_separator())
+        .child(menu_item(
+            ui,
+            "delete-preset",
+            |s| s.delete_preset_action,
+            move || ui.locked() || builtin(),
+            move || ui.delete_active_preset(),
+        ))
 }
 fn rename_input(ui: Ui) -> impl IntoElement {
     let reference = element_ref();
@@ -1196,13 +1175,16 @@ fn rename_input(ui: Ui) -> impl IntoElement {
         .element_ref(&reference)
         .label(move || strings(ui).preset_name_placeholder)
         .value(ui.rename_draft)
-        .w(px(96.0))
-        .h(px(28.0))
-        .px(px(6.0))
-        .rounded(px(6.0))
+        .w_32()
+        .min_h_7()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .rounded_lg()
         .border_1()
-        .border_color(move || rgb(palette().border))
-        .bg(move || rgb(palette().card))
+        .border_color(move || theme().ring)
+        .bg(move || theme().card)
+        .text_color(move || theme().card_foreground)
         .on_change(move |v: &str| ui.rename_draft.set(v.to_owned()))
         .on_composition_change(move |e: &Composition| ui.composing.set(e.composing))
         .on_submit(move |_: &str| ui.commit_rename())
@@ -1213,78 +1195,132 @@ fn rename_input(ui: Ui) -> impl IntoElement {
             }
         })
 }
-fn compression(ui: Ui) -> impl IntoElement {
+/// Format first, because it decides whether a quality applies at all.
+fn compress_section(ui: Ui) -> impl IntoElement {
     let format = computed(move || ui.state.with(|m| m.options().output_format));
-    view()
-        .gap(px(8.0))
-        .child(preset_bar(ui))
-        .child(level_card(ui))
-        .child(save_card(ui))
-        .child(format_card(ui))
-        .child(dynamic(move || {
-            if matches!(
-                format.get(),
-                OutputFormat::Jpeg | OutputFormat::Webp | OutputFormat::Avif
-            ) {
-                quality_card(ui).into_element()
-            } else {
-                view().hidden().into_element()
-            }
-        }))
-        .child(resize_card(ui))
-        .child(advanced(ui))
-        .child(preset_actions(ui))
-        // The header and tabs stick inside this scroller. A short tail lets
-        // the preset track scroll fully under the tab underline; more than
-        // this starts clipping the next card.
-        .child(view().h(px(8.0)).flex_shrink_0())
+    section(ui, |s| s.section_compression).child(
+        group()
+            .child(format_row(ui))
+            .child(dynamic(move || {
+                if matches!(
+                    format.get(),
+                    OutputFormat::Jpeg | OutputFormat::Webp | OutputFormat::Avif
+                ) {
+                    quality_row(ui).into_element()
+                } else {
+                    view().hidden().into_element()
+                }
+            }))
+            .child(level_row(ui)),
+    )
 }
-fn level_card(ui: Ui) -> impl IntoElement {
-    card()
-        .test_id("level-card")
-        .gap(px(4.0))
+fn format_row(ui: Ui) -> impl IntoElement {
+    row(false)
+        .test_id("format-card")
+        .child(described(
+            ui,
+            |s| s.output_format_title,
+            |s| s.output_format_desc,
+            Some(|s| s.output_format_help),
+        ))
+        .child(select(
+            ui,
+            "output-format",
+            |s| s.output_format_title,
+            move || {
+                ui.state.with(|m| {
+                    OutputFormat::all()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| SelectItem::new(i.to_string(), f.label_in(m.locale())))
+                        .collect()
+                })
+            },
+            move || {
+                ui.state.with(|m| {
+                    OutputFormat::all()
+                        .iter()
+                        .position(|f| *f == m.options().output_format)
+                        .unwrap_or(0)
+                        .to_string()
+                })
+            },
+            move |s| {
+                if let Some(format) = s
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| OutputFormat::all().get(i))
+                    .copied()
+                {
+                    ui.edit(move |o| o.output_format = format, false);
+                }
+            },
+        ))
+}
+/// The words around a slider: its title, its help, and what each end means.
+struct SliderCopy {
+    title: Pick,
+    help: Pick,
+    tag: Pick,
+    low: Pick,
+    high: Pick,
+}
+/// Title, tag and figure on one line, the rail under them, and what each end
+/// of the rail means. The figure is tabular so it holds still while dragging.
+fn slider_row(
+    ui: Ui,
+    id: &'static str,
+    copy: SliderCopy,
+    value: impl Fn() -> String + 'static,
+    rail_control: impl IntoElement,
+) -> View {
+    let SliderCopy {
+        title,
+        help,
+        tag,
+        low,
+        high,
+    } = copy;
+    stacked_row(true)
+        .test_id(id)
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap_3()
                 .child(
                     view()
+                        .flex_1()
+                        .min_w_0()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(parameter(
-                            ui,
-                            "gauge",
-                            |s| s.compression_level_title,
-                            |s| s.compression_level_help,
-                        ))
+                        .gap_2()
                         .child(
-                            text(move || format!("· {}", strings(ui).compression_level_subtitle))
-                                .text_size(px(12.0))
-                                .text_color(move || rgb(palette().muted)),
-                        ),
+                            view().tooltip(popup_text(ui, help)).child(
+                                text(move || title(strings(ui)))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().card_foreground),
+                            ),
+                        )
+                        .child(badge(move || tag(strings(ui)).into())),
                 )
                 .child(
-                    text(move || ui.state.with(|m| m.options().compression_level.to_string()))
-                        .text_size(px(16.0))
+                    text(value)
+                        .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || rgb(palette().accent)),
+                        .tabular_nums()
+                        .text_color(move || theme().card_foreground),
                 ),
         )
-        .child(rail(
-            ui,
-            "png-level",
-            6.0,
-            |o| o.compression_level,
-            |o, v| o.compression_level = v,
-        ))
+        .child(rail_control)
         .child(
             view()
                 .flex_row()
                 .justify_between()
-                .child(hint(ui, |s| s.level_fast))
-                .child(hint(ui, |s| s.level_smallest)),
+                .child(description(move || low(strings(ui)).into()))
+                .child(description(move || high(strings(ui)).into())),
         )
 }
 fn quality(ui: &ghostie_core::OptimizeOptions) -> u8 {
@@ -1295,167 +1331,193 @@ fn quality(ui: &ghostie_core::OptimizeOptions) -> u8 {
         _ => 0,
     }
 }
-fn quality_card(ui: Ui) -> impl IntoElement {
-    card()
-        .test_id("quality-card")
-        .gap(px(4.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .items_center()
-                        .child(parameter(
-                            ui,
-                            "gauge",
-                            |s| s.quality_title,
-                            |s| s.quality_help,
-                        ))
-                        .child(
-                            text(move || {
-                                ui.state.with(|m| {
-                                    format!(
-                                        "· {} · {}",
-                                        m.options().output_format.label_in(m.locale()),
-                                        strings(ui).quality_lossy_badge
-                                    )
-                                })
-                            })
-                            .text_size(px(12.0))
-                            .text_color(move || rgb(palette().warn)),
-                        ),
-                )
-                .child(
-                    text(move || ui.state.with(|m| quality(m.options()).to_string()))
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || rgb(palette().accent)),
-                ),
-        )
-        .child(rail(ui, "quality", 100.0, quality, |o, v| {
-            match o.output_format {
+fn quality_row(ui: Ui) -> impl IntoElement {
+    slider_row(
+        ui,
+        "quality-card",
+        SliderCopy {
+            title: |s| s.quality_title,
+            help: |s| s.quality_help,
+            tag: |s| s.quality_lossy_badge,
+            low: |s| s.quality_small,
+            high: |s| s.quality_sharp,
+        },
+        move || ui.state.with(|m| quality(m.options()).to_string()),
+        rail(
+            ui,
+            "quality",
+            |s| s.quality_title,
+            100.0,
+            quality,
+            |o, v| match o.output_format {
                 OutputFormat::Jpeg => o.jpeg_quality = v,
                 OutputFormat::Webp => o.webp_quality = v,
                 OutputFormat::Avif => o.avif_quality = v,
                 _ => {}
-            }
-        }))
-        .child(
-            view()
-                .flex_row()
-                .justify_between()
-                .child(hint(ui, |s| s.quality_small))
-                .child(hint(ui, |s| s.quality_sharp)),
-        )
+            },
+        ),
+    )
 }
-fn save_card(ui: Ui) -> impl IntoElement {
-    let custom = computed(move || ui.state.with(|m| m.options().save_mode == SaveMode::Custom));
-    card()
-        .test_id("save-card")
-        .gap(px(6.0))
-        .child(
-            view()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .child(parameter(
-                    ui,
-                    "folder-output",
-                    |s| s.save_into_title,
-                    |s| s.save_into_help,
-                ))
+fn level_row(ui: Ui) -> impl IntoElement {
+    slider_row(
+        ui,
+        "level-card",
+        SliderCopy {
+            title: |s| s.compression_level_title,
+            help: |s| s.compression_level_help,
+            tag: |s| s.compression_level_subtitle,
+            low: |s| s.level_fast,
+            high: |s| s.level_smallest,
+        },
+        move || ui.state.with(|m| m.options().compression_level.to_string()),
+        rail(
+            ui,
+            "png-level",
+            |s| s.compression_level_title,
+            6.0,
+            |o| o.compression_level,
+            |o, v| o.compression_level = v,
+        ),
+    )
+}
+fn resize_section(ui: Ui) -> impl IntoElement {
+    section(ui, |s| s.section_size).child(
+        group().child(
+            row(false)
+                .test_id("resize-card")
                 .child(
-                    text(move || {
-                        ui.state.with(|m| {
-                            if crate::model::would_overwrite(m.options()) {
-                                strings(ui).overwrites_original
-                            } else {
-                                strings(ui).saves_new_file
-                            }
-                        })
-                    })
-                    .text_size(px(12.0))
-                    .text_color(move || rgb(palette().muted)),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(4.0))
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(move || rgb(palette().track))
-                .child(
-                    segment(
-                        ui,
-                        "save-original",
-                        move || strings(ui).save_original_mode.into(),
-                        move || !custom.get(),
-                        false,
-                        move || ui.edit(|o| o.save_mode = SaveMode::Original, false),
-                    )
-                    .flex_1(),
+                    label_block(ui, |s| s.resize_title, Some(|s| s.resize_help)).child(
+                        description(move || {
+                            ui.state.with(|m| {
+                                let o = m.options();
+                                if o.resize_width == 0 && o.resize_height == 0 {
+                                    strings(ui).resize_hint_both_zero
+                                } else if o.resize_width == 0 || o.resize_height == 0 {
+                                    strings(ui).resize_hint_one_side
+                                } else {
+                                    strings(ui).resize_hint_exact
+                                }
+                                .into()
+                            })
+                        }),
+                    ),
                 )
                 .child(
-                    segment(
-                        ui,
-                        "save-custom",
-                        move || strings(ui).save_custom_mode.into(),
-                        move || custom.get(),
-                        false,
-                        move || ui.edit(|o| o.save_mode = SaveMode::Custom, false),
-                    )
-                    .flex_1(),
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .child(view().w_20().child(input(ui, "resize-width", Field::Width)))
+                        .child(description(|| "×".into()))
+                        .child(
+                            view()
+                                .w_20()
+                                .child(input(ui, "resize-height", Field::Height)),
+                        )
+                        .child(description(|| "px".into())),
                 ),
-        )
-        .child(dynamic(move || {
-            if custom.get() {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(view().flex_1().child(input(
-                        ui,
-                        "output-directory",
-                        Field::Directory,
-                        |_| true,
-                    )))
-                    .child(
-                        button(ui, "pick-dir", |s| s.browse_dir, move || ui.pick_output())
-                            .child(icon("folder-open", 16.0, |p| p.text)),
-                    )
-                    .into_element()
-            } else {
-                view().hidden().into_element()
-            }
-        }))
-        .child(check_row(ui, false))
-        .child(check_row(ui, true))
+        ),
+    )
 }
-fn check_row(ui: Ui, suffix: bool) -> impl IntoElement {
-    let id = if suffix {
-        "suffix-enabled"
+fn output_section(ui: Ui) -> impl IntoElement {
+    let custom = computed(move || ui.state.with(|m| m.options().save_mode == SaveMode::Custom));
+    let overwrites = computed(move || {
+        ui.state
+            .with(|m| crate::model::would_overwrite(m.options()))
+    });
+    view()
+        .test_id("save-card")
+        .gap_2()
+        .child(
+            section_header(ui, |s| s.section_output).child(
+                text(move || {
+                    if overwrites.get() {
+                        strings(ui).overwrites_original
+                    } else {
+                        strings(ui).saves_new_file
+                    }
+                })
+                .text_xs()
+                .text_color(move || {
+                    if overwrites.get() {
+                        theme().color("warning").unwrap_or(theme().destructive)
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+            ),
+        )
+        .child(
+            group()
+                .child(
+                    row(false)
+                        .child(label_block(
+                            ui,
+                            |s| s.save_into_title,
+                            Some(|s| s.save_into_help),
+                        ))
+                        .child(select(
+                            ui,
+                            "save-mode",
+                            |s| s.save_into_title,
+                            move || {
+                                vec![
+                                    SelectItem::new("original", strings(ui).save_original_mode),
+                                    SelectItem::new("custom", strings(ui).save_custom_mode),
+                                ]
+                            },
+                            move || if custom.get() { "custom" } else { "original" }.into(),
+                            move |v| {
+                                let mode = if v == "custom" {
+                                    SaveMode::Custom
+                                } else {
+                                    SaveMode::Original
+                                };
+                                ui.edit(move |o| o.save_mode = mode, false);
+                            },
+                        )),
+                )
+                .child(dynamic(move || {
+                    if custom.get() {
+                        row(true)
+                            .child(view().flex_1().min_w_0().child(input(
+                                ui,
+                                "output-directory",
+                                Field::Directory,
+                            )))
+                            .child(default_button(
+                                ui,
+                                "pick-dir",
+                                |s| s.browse_dir,
+                                move || ui.pick_output(),
+                            ))
+                            .into_element()
+                    } else {
+                        view().hidden().into_element()
+                    }
+                }))
+                .child(name_row(ui, false))
+                .child(name_row(ui, true)),
+        )
+}
+/// The subfolder and suffix rows. Each previews the name it produces, so the
+/// effect reads before any image is compressed.
+fn name_row(ui: Ui, suffix: bool) -> impl IntoElement {
+    let (id, input_id, field) = if suffix {
+        ("suffix-enabled", "suffix", Field::Suffix)
     } else {
-        "subfolder-enabled"
+        ("subfolder-enabled", "subfolder-name", Field::Subfolder)
     };
-    let title: fn(&UiStrings) -> &'static str = if suffix {
+    let title: Pick = if suffix {
         |s| s.add_suffix
     } else {
         |s| s.add_subfolder
     };
-    let help: fn(&UiStrings) -> &'static str = if suffix {
+    let help: Pick = if suffix {
         |s| s.suffix_help
     } else {
         |s| s.subfolder_help
-    };
-    let field = if suffix {
-        Field::Suffix
-    } else {
-        Field::Subfolder
     };
     let get: fn(&ghostie_core::OptimizeOptions) -> bool = if suffix {
         |o| o.add_suffix
@@ -1467,168 +1529,72 @@ fn check_row(ui: Ui, suffix: bool) -> impl IntoElement {
     } else {
         |o, v| o.add_subfolder = v
     };
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(checkbox(ui, id, title, get, set))
+    let enabled = computed(move || ui.state.with(|m| get(m.options())));
+    row(true)
         .child(
-            view()
-                .tooltip(label(ui, help))
-                .child(icon("circle-question-mark", 16.0, |p| p.muted)),
-        )
-        .child(
-            text(move || {
-                ui.state.with(|m| {
-                    let (sub, suf) = ghostie_core::example_names(m.options());
-                    if suffix {
-                        suf
-                    } else {
-                        sub
-                    }
+            label_block(ui, title, Some(help)).child(
+                description(move || {
+                    ui.state.with(|m| {
+                        let (sub, suf) = ghostie_core::example_names(m.options());
+                        let result = if suffix {
+                            suf
+                        } else {
+                            sub.trim_start_matches('/').to_owned()
+                        };
+                        format!("example.png → {result}")
+                    })
                 })
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .truncate()
-            .text_size(px(12.0))
-            .text_color(move || rgb(palette().muted)),
-        )
-        .child(view().w(px(120.0)).child(input(
-            ui,
-            if suffix { "suffix" } else { "subfolder-name" },
-            field,
-            if suffix {
-                |o| o.add_suffix
-            } else {
-                |o| o.add_subfolder
-            },
-        )))
-}
-fn format_card(ui: Ui) -> impl IntoElement {
-    card().test_id("format-card").child(
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(parameter(
-                ui,
-                "file-image",
-                |s| s.output_format_title,
-                |s| s.output_format_help,
-            ))
-            .child(select(
-                ui,
-                "output-format",
-                |s| s.output_format_title,
-                move || {
-                    ui.state.with(|m| {
-                        OutputFormat::all()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, f)| SelectItem::new(i.to_string(), f.label_in(m.locale())))
-                            .collect()
-                    })
-                },
-                move || {
-                    ui.state.with(|m| {
-                        OutputFormat::all()
-                            .iter()
-                            .position(|f| *f == m.options().output_format)
-                            .unwrap_or(0)
-                            .to_string()
-                    })
-                },
-                move |s| {
-                    if let Some(format) = s
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| OutputFormat::all().get(i))
-                        .copied()
-                    {
-                        ui.edit(move |o| o.output_format = format, false);
-                    }
-                },
-            )),
-    )
-}
-fn resize_card(ui: Ui) -> impl IntoElement {
-    card()
-        .test_id("resize-card")
-        .gap(px(4.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(parameter(
-                    ui,
-                    "scaling",
-                    |s| s.resize_title,
-                    |s| s.resize_help,
-                ))
-                .child(hint(ui, |s| s.keep_original_size_hint)),
+                .truncate(),
+            ),
         )
         .child(
             view()
                 .flex_row()
-                .gap(px(8.0))
+                .flex_shrink_0()
                 .items_center()
-                .child(label(ui, |s| s.width_label).text_color(move || rgb(palette().muted)))
-                .child(
-                    view()
-                        .w(px(88.0))
-                        .child(input(ui, "resize-width", Field::Width, |_| true)),
-                )
-                .child(text("×").text_color(move || rgb(palette().muted)))
-                .child(label(ui, |s| s.height_label).text_color(move || rgb(palette().muted)))
-                .child(
-                    view()
-                        .w(px(88.0))
-                        .child(input(ui, "resize-height", Field::Height, |_| true)),
-                ),
-        )
-        .child(
-            text(move || {
-                ui.state.with(|m| {
-                    if m.options().resize_width == 0 && m.options().resize_height == 0 {
-                        strings(ui).resize_hint_both_zero
-                    } else if m.options().resize_width == 0 || m.options().resize_height == 0 {
-                        strings(ui).resize_hint_one_side
+                .gap_3()
+                .child(dynamic(move || {
+                    if enabled.get() {
+                        view()
+                            .w_24()
+                            .child(input(ui, input_id, field))
+                            .into_element()
                     } else {
-                        strings(ui).resize_hint_exact
+                        view().hidden().into_element()
                     }
-                })
-            })
-            .text_size(px(12.0))
-            .text_color(move || rgb(palette().muted)),
+                }))
+                .child(switch(ui, id, title, get, set)),
         )
 }
-fn advanced(ui: Ui) -> impl IntoElement {
+/// Advanced options stay folded: a disclosure row opens them in place.
+fn advanced_section(ui: Ui) -> impl IntoElement {
     let expanded = computed(move || ui.state.with(|m| m.advanced));
-    card()
+    group()
         .test_id("advanced-card")
-        .gap(px(12.0))
         .child(
             nsh_base::button()
                 .identified("toggle-advanced")
                 .flex_row()
-                .justify_between()
                 .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .min_h_11()
+                .rounded_xl()
+                .hover(|s| s.bg(move || theme().secondary))
                 .on_press(move || ui.state.update(|m| m.advanced = !m.advanced))
                 .child(
-                    view()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .items_center()
-                        .child(icon("settings", 16.0, |p| p.muted))
-                        .child(label(ui, |s| s.advanced_title).font_weight(FontWeight::MEDIUM)),
+                    text(move || strings(ui).advanced_title)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().card_foreground),
                 )
                 .child(dynamic(move || {
                     if expanded.get() {
-                        icon("chevron-up", 16.0, |p| p.muted).into_element()
+                        theme_icon("chevron-up", |t| t.muted_foreground).into_element()
                     } else {
-                        icon("chevron-down", 16.0, |p| p.muted).into_element()
+                        theme_icon("chevron-down", |t| t.muted_foreground).into_element()
                     }
                 })),
         )
@@ -1643,151 +1609,139 @@ fn advanced(ui: Ui) -> impl IntoElement {
 fn toggle_row(
     ui: Ui,
     id: &'static str,
-    name: &'static str,
-    title: fn(&UiStrings) -> &'static str,
-    help: fn(&UiStrings) -> &'static str,
+    copy: [Pick; 3],
     get: fn(&ghostie_core::OptimizeOptions) -> bool,
     set: fn(&mut ghostie_core::OptimizeOptions, bool),
-) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(parameter(ui, name, title, help))
+) -> View {
+    let [title, desc, help] = copy;
+    row(true)
+        .child(described(ui, title, desc, Some(help)))
         .child(switch(ui, id, title, get, set))
 }
 fn advanced_rows(ui: Ui) -> impl IntoElement {
     view()
-        .gap(px(12.0))
-        .child(view().h(px(1.0)).bg(move || rgb(palette().row_line)))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(parameter(
+            row(true)
+                .child(described(
                     ui,
-                    "shield-check",
                     |s| s.strip_title,
-                    |s| s.strip_help,
+                    |s| s.strip_desc,
+                    Some(|s| s.strip_help),
                 ))
-                .child(
-                    view()
-                        .flex_row()
-                        .p(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(move || rgb(palette().track))
-                        .children(StripMode::all().iter().copied().enumerate().map(
-                            move |(i, mode)| {
-                                small_segment(
-                                    ui,
-                                    &format!("strip-{i}"),
-                                    move || mode.label_in(ui.state.with(|m| m.locale())).into(),
-                                    move || ui.state.with(|m| m.options().strip == mode),
-                                    move || ui.edit(move |o| o.strip = mode, false),
-                                )
-                            },
-                        )),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(parameter(
+                .child(select(
                     ui,
-                    "loader-circle",
-                    |s| s.interlace_title,
-                    |s| s.interlace_help,
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .p(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(move || rgb(palette().track))
-                        .children(
-                            [(false, InterlaceMode::Off), (true, InterlaceMode::Adam7)]
-                                .into_iter()
-                                .map(move |(on, value)| {
-                                    small_segment(
-                                        ui,
-                                        if on { "interlace-on" } else { "interlace-off" },
-                                        move || {
-                                            value.label_in(ui.state.with(|m| m.locale())).into()
-                                        },
-                                        move || ui.state.with(|m| m.options().interlace == value),
-                                        move || ui.edit(move |o| o.interlace = value, false),
-                                    )
-                                }),
-                        ),
-                ),
+                    "strip",
+                    |s| s.strip_title,
+                    move || {
+                        ui.state.with(|m| {
+                            StripMode::all()
+                                .iter()
+                                .enumerate()
+                                .map(|(i, mode)| {
+                                    SelectItem::new(i.to_string(), mode.label_in(m.locale()))
+                                })
+                                .collect()
+                        })
+                    },
+                    move || {
+                        ui.state.with(|m| {
+                            StripMode::all()
+                                .iter()
+                                .position(|mode| *mode == m.options().strip)
+                                .unwrap_or(0)
+                                .to_string()
+                        })
+                    },
+                    move |s| {
+                        if let Some(mode) = s
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| StripMode::all().get(i))
+                            .copied()
+                        {
+                            ui.edit(move |o| o.strip = mode, false);
+                        }
+                    },
+                )),
         )
         .child(toggle_row(
             ui,
+            "interlace",
+            [
+                |s| s.interlace_title,
+                |s| s.interlace_desc,
+                |s| s.interlace_help,
+            ],
+            |o| o.interlace == InterlaceMode::Adam7,
+            |o, v| {
+                o.interlace = if v {
+                    InterlaceMode::Adam7
+                } else {
+                    InterlaceMode::Off
+                }
+            },
+        ))
+        .child(toggle_row(
+            ui,
             "zopfli",
-            "zap",
-            |s| s.zopfli_title,
-            |s| s.zopfli_help,
+            [|s| s.zopfli_title, |s| s.zopfli_desc, |s| s.zopfli_help],
             |o| o.zopfli,
             |o, v| o.zopfli = v,
         ))
         .child(toggle_row(
             ui,
             "optimize-alpha",
-            "layers",
-            |s| s.alpha_title,
-            |s| s.alpha_help,
+            [|s| s.alpha_title, |s| s.alpha_desc, |s| s.alpha_help],
             |o| o.optimize_alpha,
             |o, v| o.optimize_alpha = v,
         ))
         .child(toggle_row(
             ui,
             "preserve-time",
-            "clock",
-            |s| s.mtime_title,
-            |s| s.mtime_help,
+            [|s| s.mtime_title, |s| s.mtime_desc, |s| s.mtime_help],
             |o| o.preserve_timestamps,
             |o, v| o.preserve_timestamps = v,
         ))
         .child(toggle_row(
             ui,
             "keep-original",
-            "undo-2",
-            |s| s.keep_bigger_title,
-            |s| s.keep_bigger_help,
+            [
+                |s| s.keep_bigger_title,
+                |s| s.keep_bigger_desc,
+                |s| s.keep_bigger_help,
+            ],
             |o| o.keep_original_if_bigger,
             |o, v| o.keep_original_if_bigger = v,
         ))
         .child(toggle_row(
             ui,
             "shrink-only",
-            "scaling",
-            |s| s.shrink_only_title,
-            |s| s.shrink_only_help,
+            [
+                |s| s.shrink_only_title,
+                |s| s.shrink_only_desc,
+                |s| s.shrink_only_help,
+            ],
             |o| o.shrink_only,
             |o, v| o.shrink_only = v,
         ))
         .child(toggle_row(
             ui,
             "replace-existing",
-            "folder-output",
-            |s| s.replace_existing_title,
-            |s| s.replace_existing_help,
+            [
+                |s| s.replace_existing_title,
+                |s| s.replace_existing_desc,
+                |s| s.replace_existing_help,
+            ],
             |o| o.replace_existing,
             |o, v| o.replace_existing = v,
         ))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(parameter(
+            row(true)
+                .child(described(
                     ui,
-                    "cpu",
                     |s| s.threads_title,
-                    |s| s.threads_help,
+                    |s| s.threads_desc,
+                    Some(|s| s.threads_help),
                 ))
                 .child(select(
                     ui,
@@ -1830,178 +1784,91 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 )),
         )
 }
-fn preset_actions(ui: Ui) -> impl IntoElement {
-    view()
-        .flex_row()
-        .justify_end()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            button(
-                ui,
-                "reset-preset",
-                |s| s.reset_preset_action,
-                move || reset_active(ui),
-            )
-            .disabled(move || {
-                ui.locked()
-                    || ui.state.with(|m| {
-                        Preset::reference_options_for_id(&m.config.active_preset_id)
-                            .unwrap_or_default()
-                            == *m.options()
-                    })
-            })
-            .child(icon("rotate-ccw", 16.0, |p| p.text)),
-        )
-        .child(
-            button(
-                ui,
-                "delete-preset",
-                |s| s.delete_preset_action,
-                move || {
-                    let id = ui.state.with(|m| m.config.active_preset_id.clone());
-                    ui.state.update(|m| {
-                        m.delete_preset(&id);
-                        m.widget_epoch += 1;
-                    });
-                    ui.persist(false);
-                },
-            )
-            .disabled(move || ui.locked() || ui.state.with(|m| m.config.active().builtin))
-            .child(icon("trash", 16.0, |p| p.danger)),
-        )
-}
 fn general(ui: Ui) -> impl IntoElement {
     view()
-        .min_h(move || px((window().height.0 - 44.0 - 36.0 - 24.0).max(280.0)))
-        .justify_between()
+        .gap_2()
         .child(
-            card()
+            group()
                 .test_id("appearance-language-card")
-                .gap(px(12.0))
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(icon("palette", 16.0, |p| p.muted))
-                                .child(label(ui, |s| s.appearance_section)),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .p(px(4.0))
-                                .gap(px(4.0))
-                                .rounded(px(8.0))
-                                .bg(move || rgb(palette().track))
-                                .children(
-                                    [
-                                        (
-                                            ThemePreference::System,
-                                            "theme-system",
-                                            (|s: &UiStrings| s.theme_system)
-                                                as fn(&UiStrings) -> &'static str,
-                                        ),
-                                        (
-                                            ThemePreference::Light,
-                                            "theme-light",
-                                            (|s: &UiStrings| s.theme_light)
-                                                as fn(&UiStrings) -> &'static str,
-                                        ),
-                                        (
-                                            ThemePreference::Dark,
-                                            "theme-dark",
-                                            (|s: &UiStrings| s.theme_dark)
-                                                as fn(&UiStrings) -> &'static str,
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .map(
-                                        move |(value, id, title)| {
-                                            let current = value.clone();
-                                            small_segment(
-                                                ui,
-                                                id,
-                                                move || title(strings(ui)).into(),
-                                                move || {
-                                                    ui.state.with(|m| m.config.theme == current)
-                                                },
-                                                move || {
-                                                    ui.state.update(|m| {
-                                                        m.config.theme = value.clone();
-                                                        m.changed();
-                                                    });
-                                                    ui.persist(false);
-                                                },
-                                            )
-                                        },
-                                    ),
-                                ),
-                        ),
+                    row(false)
+                        .child(label_block(ui, |s| s.appearance_section, None))
+                        .child(select(
+                            ui,
+                            "theme",
+                            |s| s.appearance_section,
+                            move || {
+                                let s = strings(ui);
+                                vec![
+                                    SelectItem::new("system", s.theme_system),
+                                    SelectItem::new("light", s.theme_light),
+                                    SelectItem::new("dark", s.theme_dark),
+                                ]
+                            },
+                            move || {
+                                ui.state
+                                    .with(|m| match m.config.theme {
+                                        ThemePreference::System => "system",
+                                        ThemePreference::Light => "light",
+                                        ThemePreference::Dark => "dark",
+                                    })
+                                    .into()
+                            },
+                            move |v| {
+                                let theme = match v.as_str() {
+                                    "light" => ThemePreference::Light,
+                                    "dark" => ThemePreference::Dark,
+                                    _ => ThemePreference::System,
+                                };
+                                ui.state.update(|m| {
+                                    m.config.theme = theme;
+                                    m.changed();
+                                });
+                                ui.persist(false);
+                            },
+                        )),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(icon("languages", 16.0, |p| p.muted))
-                                .child(label(ui, |s| s.language_section)),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .p(px(4.0))
-                                .gap(px(4.0))
-                                .rounded(px(8.0))
-                                .bg(move || rgb(palette().track))
-                                .children(
-                                    [
-                                        (LanguagePreference::System, "lang-system"),
-                                        (LanguagePreference::ZhCn, "lang-zh"),
-                                        (LanguagePreference::En, "lang-en"),
-                                    ]
-                                    .into_iter()
-                                    .map(move |(value, id)| {
-                                        small_segment(
-                                            ui,
-                                            id,
-                                            move || {
-                                                match value {
-                                                    LanguagePreference::System => {
-                                                        strings(ui).lang_system
-                                                    }
-                                                    LanguagePreference::ZhCn => "简体中文",
-                                                    LanguagePreference::En => "English",
-                                                }
-                                                .into()
-                                            },
-                                            move || ui.state.with(|m| m.config.language == value),
-                                            move || {
-                                                ui.state.update(|m| {
-                                                    m.config.language = value;
-                                                    m.changed();
-                                                });
-                                                ui.persist(false);
-                                            },
-                                        )
-                                    }),
-                                ),
-                        ),
+                    row(true)
+                        .child(label_block(ui, |s| s.language_section, None))
+                        .child(select(
+                            ui,
+                            "language",
+                            |s| s.language_section,
+                            move || {
+                                vec![
+                                    SelectItem::new("system", strings(ui).lang_system),
+                                    SelectItem::new("zh", "简体中文"),
+                                    SelectItem::new("en", "English"),
+                                ]
+                            },
+                            move || {
+                                ui.state
+                                    .with(|m| match m.config.language {
+                                        LanguagePreference::System => "system",
+                                        LanguagePreference::ZhCn => "zh",
+                                        LanguagePreference::En => "en",
+                                    })
+                                    .into()
+                            },
+                            move |v| {
+                                let language = match v.as_str() {
+                                    "zh" => LanguagePreference::ZhCn,
+                                    "en" => LanguagePreference::En,
+                                    _ => LanguagePreference::System,
+                                };
+                                ui.state.update(|m| {
+                                    m.config.language = language;
+                                    m.changed();
+                                });
+                                ui.persist(false);
+                            },
+                        )),
                 ),
         )
-        .child(view().py(px(8.0)).child(hint(ui, |s| s.about_footer)))
+        .child(
+            view()
+                .px_3()
+                .child(description(move || strings(ui).about_footer.into())),
+        )
 }

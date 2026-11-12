@@ -1,9 +1,32 @@
 //! Lucide SVGs for the desktop UI (ISC license in assets/icons).
 use crate::palette::{palette, Palette};
+use nsh_base::{theme, Theme};
 use nsh_core::element::Image;
 use nsh_core::prelude::*;
 pub fn icon(name: &'static str, edge: f32, color: fn(Palette) -> u32) -> Image {
-    let source = match name {
+    let source = svg(name);
+    image(move || {
+        nsh_core::element::ImageSrc::svg_markup(
+            &source.replace("currentColor", &format!("#{:06x}", color(palette()))),
+        )
+    })
+    .w(px(edge))
+    .h(px(edge))
+    .flex_shrink_0()
+}
+/// An icon in a theme color, at the 16 point size of the type it sits next to.
+pub fn theme_icon(name: &'static str, color: fn(&Theme) -> AdaptiveColor) -> Image {
+    let source = svg(name);
+    image(move || {
+        let color = color(&theme());
+        let color = if dark() { color.dark } else { color.light };
+        nsh_core::element::ImageSrc::svg_markup(&source.replace("currentColor", &color.to_hex()))
+    })
+    .size_4()
+    .flex_shrink_0()
+}
+fn svg(name: &'static str) -> &'static str {
+    match name {
         "check" => include_str!("../assets/icons/check.svg"),
         "settings" => include_str!("../assets/icons/settings.svg"),
         "image-plus" => include_str!("../assets/icons/image-plus.svg"),
@@ -37,14 +60,7 @@ pub fn icon(name: &'static str, edge: f32, color: fn(Palette) -> u32) -> Image {
         "languages" => include_str!("../assets/icons/languages.svg"),
         "circle-question-mark" => include_str!("../assets/icons/circle-question-mark.svg"),
         "folder" => include_str!("../assets/icons/folder.svg"),
+        "ellipsis" => include_str!("../assets/icons/ellipsis.svg"),
         _ => include_str!("../assets/icons/settings.svg"),
-    };
-    image(move || {
-        nsh_core::element::ImageSrc::svg_markup(
-            &source.replace("currentColor", &format!("#{:06x}", color(palette()))),
-        )
-    })
-    .w(px(edge))
-    .h(px(edge))
-    .flex_shrink_0()
+    }
 }

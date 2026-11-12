@@ -124,10 +124,9 @@ fn all_settings_sections_reopen_and_localize_at_desktop_sizes() {
                 app.press("id:open-settings").unwrap();
                 app.wait_for("id:resize-width").unwrap();
                 app.press(if zh { "通用" } else { "General" }).unwrap();
-                app.wait_for("id:lang-zh").unwrap();
+                app.wait_for("id:language").unwrap();
                 app.press("id:settings-compression").unwrap();
-                app.wait_for(if zh { "新建预设" } else { "New Preset" })
-                    .unwrap();
+                app.wait_for("id:preset-select").unwrap();
                 app.press_key("escape").unwrap();
                 app.wait_for(if zh {
                     "拖入图片或文件夹"
@@ -174,8 +173,9 @@ fn parameters_persist_after_closing_settings_and_keep_independent_qualities() {
 #[test]
 fn presets_create_rename_select_reset_delete_and_protect_builtin() {
     let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.on_dialog(|_| DialogAnswer::Press("Delete".into()));
     app.press("id:open-settings").unwrap();
-    app.press("id:add-preset").unwrap();
+    choose(&mut app, "id:preset-menu", "id:add-preset");
     app.wait_for("id:preset-name").unwrap();
     app.clear("id:preset-name").unwrap();
     app.type_text("id:preset-name", "我的照片").unwrap();
@@ -188,16 +188,12 @@ fn presets_create_rename_select_reset_delete_and_protect_builtin() {
             .any(|p| p.name == "我的照片")
     })
     .unwrap();
-    app.press("id:preset-tab-default").unwrap();
+    choose(&mut app, "id:preset-select", "text:Balanced");
+    app.press("id:preset-menu").unwrap();
     assert!(!app.screen().enabled("id:delete-preset").unwrap());
-    let custom = ghostie_core::load_config_from(&path)
-        .presets
-        .last()
-        .unwrap()
-        .id
-        .clone();
-    app.press(&format!("id:preset-tab-{custom}")).unwrap();
-    app.press("id:delete-preset").unwrap();
+    app.press_key("escape").unwrap();
+    choose(&mut app, "id:preset-select", "text:我的照片");
+    choose(&mut app, "id:preset-menu", "id:delete-preset");
     app.wait_for_gone("我的照片", Duration::from_secs(2))
         .unwrap();
 }
@@ -228,8 +224,8 @@ fn theme_language_and_output_format_follow_selected_values() {
     let (mut app, _dir, path) = start_harness(english(), 580.0);
     app.press("id:open-settings").unwrap();
     app.press("General").unwrap();
-    app.press("id:theme-dark").unwrap();
-    app.press("id:lang-zh").unwrap();
+    choose(&mut app, "id:theme", "text:Dark");
+    choose(&mut app, "id:language", "text:简体中文");
     app.wait_for("幽灵压图 (Ghostie) · 本地图片压缩与优化工具")
         .unwrap();
     app.press("压缩与输出").unwrap();
@@ -339,12 +335,12 @@ fn switching_presets_refreshes_editors_without_modifying_other_presets() {
     app.press("id:open-settings").unwrap();
     app.clear("id:resize-width").unwrap();
     app.type_text("id:resize-width", "1234").unwrap();
-    app.press("id:preset-tab-web").unwrap();
+    choose(&mut app, "id:preset-select", "text:Web");
     assert_eq!(
         app.screen().input_text("id:resize-width").unwrap(),
         Some("1920")
     );
-    app.press("id:preset-tab-default").unwrap();
+    choose(&mut app, "id:preset-select", "text:Balanced");
     assert_eq!(
         app.screen().input_text("id:resize-width").unwrap(),
         Some("1234")
@@ -389,14 +385,14 @@ fn a_menu_blocks_background_shortcuts_and_escape_closes_it_first() {
 fn escape_cancels_preset_rename_before_closing_settings() {
     let (mut app, _dir, path) = start_harness(english(), 580.0);
     app.press("id:open-settings").unwrap();
-    app.press("id:add-preset").unwrap();
+    choose(&mut app, "id:preset-menu", "id:add-preset");
     app.clear("id:preset-name").unwrap();
     app.type_text("id:preset-name", "discard this name")
         .unwrap();
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:preset-name", Duration::from_secs(2))
         .unwrap();
-    assert!(app.screen().shows("New Preset"));
+    assert_eq!(app.screen().count("id:preset-select").unwrap(), 1);
     app.wait_until("name unchanged", Duration::from_secs(3), |_| {
         ghostie_core::load_config_from(&path)
             .presets
@@ -412,7 +408,7 @@ fn escape_cancels_preset_rename_before_closing_settings() {
 fn switching_settings_category_commits_a_preset_name() {
     let (mut app, _dir, path) = start_harness(english(), 580.0);
     app.press("id:open-settings").unwrap();
-    app.press("id:add-preset").unwrap();
+    choose(&mut app, "id:preset-menu", "id:add-preset");
     app.clear("id:preset-name").unwrap();
     app.type_text("id:preset-name", "Save on blur").unwrap();
     app.press("General").unwrap();
@@ -544,7 +540,7 @@ fn original_settings_keep_presets_inline_and_show_only_current_lossy_quality() {
     assert_eq!(app.screen().count("id:main-header").unwrap(), 0);
     assert_eq!(
         app.screen()
-            .count("id:settings-navigation >> role:button")
+            .count("id:settings-navigation >> role:tab")
             .unwrap(),
         2
     );

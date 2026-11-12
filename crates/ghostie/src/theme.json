@@ -18,7 +18,8 @@
       "accent": "#1A3328",
       "accent-foreground": "#2DBA7B",
       "ring": "#2DBA7B",
-      "destructive": "#F07178"
+      "destructive": "#F07178",
+      "warning": "#E09A4A"
     },
     "light": {
       "background": "#F4F5F2",
@@ -38,7 +39,8 @@
       "accent": "#E7F3EC",
       "accent-foreground": "#1F7A4D",
       "ring": "#1F7A4D",
-      "destructive": "#C4473A"
+      "destructive": "#C4473A",
+      "warning": "#C4552A"
     }
   }
 }

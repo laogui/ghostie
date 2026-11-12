@@ -201,6 +201,51 @@ impl Ui {
             .set(self.state.with(|m| m.config.active().name.clone()));
         self.persist(false);
     }
+    /// Deleting a preset cannot be undone, so it asks first and names the
+    /// preset it removes.
+    pub fn delete_active_preset(self) {
+        if self.locked() {
+            return;
+        }
+        self.commit_rename();
+        let Some((id, name)) = self.state.with(|m| {
+            let p = m.config.active();
+            (!p.builtin).then(|| (p.id.clone(), p.display_name(m.locale()).to_owned()))
+        }) else {
+            return;
+        };
+        self.state.update(|m| m.dialog = true);
+        self.spawn(async move {
+            let answer = alert_dialog()
+                .title(self.label(&format!("删除“{name}”？"), &format!("Delete “{name}”?")))
+                .description(self.label(
+                    "预设中的参数会一并删除，此操作无法撤销。",
+                    "Its settings are removed too. This can't be undone.",
+                ))
+                .cancel("cancel", self.label("取消", "Cancel"))
+                .destructive("delete", self.label("删除", "Delete"))
+                .close_on_escape(true)
+                .show()
+                .await;
+            let accepted = match answer {
+                Ok(answer) => answer.action.as_deref() == Some("delete"),
+                Err(error) => {
+                    self.fail(error);
+                    false
+                }
+            };
+            self.state.update(|m| {
+                m.dialog = false;
+                if accepted {
+                    m.delete_preset(&id);
+                    m.widget_epoch += 1;
+                }
+            });
+            if accepted {
+                self.persist(false);
+            }
+        });
+    }
     pub fn begin_rename(self, id: String) {
         self.commit_rename();
         let name = self.state.with(|m| {
