@@ -341,31 +341,39 @@ impl Ui {
         });
         let task = self.spawn(async move {
             let found =
-                blocking(move || ghostie_core::collect_image_files_filtered(&paths, &filter, None))
+                blocking(move || ghostie_core::collect_image_files_report(&paths, &filter, None))
                     .await;
             match found {
-                Ok(paths) => {
-                    let empty = paths.is_empty();
+                Ok(report) => {
+                    let empty = report.files.is_empty();
+                    let permission_denied = report.permission_denied;
                     let mut fresh = vec![];
-                    self.state.update(|m| fresh = m.accept(paths));
+                    self.state.update(|m| fresh = m.accept(report.files));
                     if fresh.is_empty() {
-                        self.state.update(|m| {
-                            m.notice(
-                                m.label(
-                                    if empty {
-                                        "没有找到支持的图片"
-                                    } else {
-                                        "这些图片已在列表中"
-                                    },
-                                    if empty {
-                                        "No supported images found"
-                                    } else {
-                                        "These images are already in the list"
-                                    },
-                                ),
-                                false,
-                            )
-                        });
+                        if empty && permission_denied {
+                            self.fail(self.label(
+                                "没有权限读取所选文件或文件夹",
+                                "Permission denied while reading the selected files or folders",
+                            ));
+                        } else {
+                            self.state.update(|m| {
+                                m.notice(
+                                    m.label(
+                                        if empty {
+                                            "没有找到支持的图片"
+                                        } else {
+                                            "这些图片已在列表中"
+                                        },
+                                        if empty {
+                                            "No supported images found"
+                                        } else {
+                                            "These images are already in the list"
+                                        },
+                                    ),
+                                    false,
+                                )
+                            });
+                        }
                     }
                     for (id, path) in fresh {
                         let cache = self.cache.with(|c| c.clone());
@@ -470,7 +478,7 @@ impl Ui {
             }
             let text=clipboard_string().await;
             let paths=text.lines().filter_map(|line|{
-                let line=line.trim().trim_matches('"');let path=if line.starts_with("file:"){url::Url::parse(line).ok()?.to_file_path().ok()?}else{PathBuf::from(line)};
+                let line=line.trim().trim_matches('"');let path=if line.starts_with("file:"){jobs::file_url(line)?}else{PathBuf::from(line)};
                 path.exists().then_some(path)
             }).collect::<Vec<_>>();
             if paths.is_empty(){self.fail(self.label("未能读取剪贴板图片或文件。图片可能超出 48 MB 限制，或剪贴板不可用。", "Could not read clipboard images or files. The image may exceed 48 MB, or the clipboard is unavailable."));}else{self.import(paths);}

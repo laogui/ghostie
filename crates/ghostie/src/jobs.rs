@@ -30,15 +30,98 @@ pub fn start(
     ui_rx
 }
 
+pub fn file_url(value: &str) -> Option<PathBuf> {
+    let parsed = url::Url::parse(value).ok()?;
+    if parsed.scheme() != "file" {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if parsed.path().starts_with("/.file/id=") {
+        return resolve_macos_file_reference_url(value);
+    }
+    parsed.to_file_path().ok()
+}
+
 pub fn file_urls(urls: Vec<String>) -> Result<Vec<PathBuf>, String> {
     urls.into_iter()
-        .map(|value| {
-            url::Url::parse(&value)
-                .ok()
-                .and_then(|url| url.to_file_path().ok())
-                .ok_or_else(|| format!("Invalid local file URL: {value}"))
-        })
+        .map(|value| file_url(&value).ok_or_else(|| format!("Invalid local file URL: {value}")))
         .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_file_reference_url(value: &str) -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::unix::ffi::OsStringExt;
+    use std::ptr;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateWithBytes(
+            allocator: *const c_void,
+            url_bytes: *const u8,
+            length: isize,
+            encoding: u32,
+            base_url: *const c_void,
+        ) -> *const c_void;
+        fn CFURLCreateFilePathURL(
+            allocator: *const c_void,
+            url: *const c_void,
+            error: *mut *const c_void,
+        ) -> *const c_void;
+        fn CFURLGetFileSystemRepresentation(
+            url: *const c_void,
+            resolve_against_base: u8,
+            buffer: *mut u8,
+            max_buf_len: isize,
+        ) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    struct CfRef(*const c_void);
+    impl Drop for CfRef {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    let raw = unsafe {
+        CFURLCreateWithBytes(
+            ptr::null(),
+            value.as_ptr(),
+            isize::try_from(value.len()).ok()?,
+            K_CF_STRING_ENCODING_UTF8,
+            ptr::null(),
+        )
+    };
+    let url = CfRef(raw);
+    if url.0.is_null() {
+        return None;
+    }
+
+    let resolved = CfRef(unsafe { CFURLCreateFilePathURL(ptr::null(), url.0, ptr::null_mut()) });
+    if resolved.0.is_null() {
+        return None;
+    }
+
+    let mut buf = vec![0u8; 8192];
+    let ok = unsafe {
+        CFURLGetFileSystemRepresentation(
+            resolved.0,
+            1,
+            buf.as_mut_ptr(),
+            isize::try_from(buf.len()).ok()?,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    (!buf.is_empty()).then(|| PathBuf::from(OsString::from_vec(buf)))
 }
 
 /// Decode only local clipboard data and write a new source with no clobbering.
@@ -58,10 +141,7 @@ pub fn save_clipboard(
                 .decode(data)
                 .map_err(|e| e.to_string())?
         } else {
-            let path = url::Url::parse(uri)
-                .ok()
-                .and_then(|u| u.to_file_path().ok())
-                .ok_or("Clipboard image is not a local image")?;
+            let path = file_url(uri).ok_or("Clipboard image is not a local image")?;
             std::fs::read(path).map_err(|e| e.to_string())?
         };
     if bytes.len() > 48 * 1024 * 1024 {
@@ -89,6 +169,93 @@ mod tests {
         let uri = url::Url::from_file_path(&path).unwrap().to_string();
         assert_eq!(file_urls(vec![uri]).unwrap(), vec![path]);
         assert!(file_urls(vec!["https://example.com/a.png".into()]).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_urls_resolve_macos_file_reference_urls_for_nested_folders() {
+        use std::ffi::c_void;
+        use std::os::unix::ffi::OsStrExt;
+        use std::ptr;
+
+        const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFURLCreateFromFileSystemRepresentation(
+                allocator: *const c_void,
+                buffer: *const u8,
+                buf_len: isize,
+                is_directory: u8,
+            ) -> *const c_void;
+            fn CFURLCreateFileReferenceURL(
+                allocator: *const c_void,
+                url: *const c_void,
+                error: *mut *const c_void,
+            ) -> *const c_void;
+            fn CFURLGetString(url: *const c_void) -> *const c_void;
+            fn CFStringGetLength(the_string: *const c_void) -> isize;
+            fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+            fn CFStringGetCString(
+                the_string: *const c_void,
+                buffer: *mut u8,
+                buffer_size: isize,
+                encoding: u32,
+            ) -> u8;
+            fn CFRelease(cf: *const c_void);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let img = nested.join("pic.png");
+        let bytes = ghostie_core::encode_png_rgba(2, 2, &[255; 16]).unwrap();
+        std::fs::write(&img, &bytes).unwrap();
+
+        let raw_path = dir.path().as_os_str().as_bytes();
+        let ref_url_str = unsafe {
+            let fs_url = CFURLCreateFromFileSystemRepresentation(
+                ptr::null(),
+                raw_path.as_ptr(),
+                raw_path.len() as isize,
+                1,
+            );
+            assert!(!fs_url.is_null());
+            let ref_url = CFURLCreateFileReferenceURL(ptr::null(), fs_url, ptr::null_mut());
+            CFRelease(fs_url);
+            assert!(!ref_url.is_null());
+            let cf_str = CFURLGetString(ref_url);
+            let max = CFStringGetMaximumSizeForEncoding(
+                CFStringGetLength(cf_str),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            let mut buf = vec![0u8; max as usize + 1];
+            let ok = CFStringGetCString(
+                cf_str,
+                buf.as_mut_ptr(),
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            CFRelease(ref_url);
+            assert_ne!(ok, 0);
+            let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            buf.truncate(nul);
+            String::from_utf8(buf).unwrap()
+        };
+        assert!(
+            ref_url_str.starts_with("file:///.file/id="),
+            "{ref_url_str}"
+        );
+
+        let resolved = file_urls(vec![ref_url_str]).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(&resolved[0]).unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
+        let found = ghostie_core::collect_image_files(&resolved);
+        assert_eq!(found, vec![std::fs::canonicalize(&img).unwrap()]);
+        assert!(file_urls(vec!["file:///.file/id=0.0".into()]).is_err());
     }
 
     #[test]

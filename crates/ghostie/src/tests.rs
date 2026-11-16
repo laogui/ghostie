@@ -559,3 +559,27 @@ fn original_settings_keep_presets_inline_and_show_only_current_lossy_quality() {
     );
     assert_eq!(app.screen().count("id:preset-bar").unwrap(), 0);
 }
+
+#[test]
+fn dropping_nested_folder_uri_imports_all_supported_images() {
+    let (mut app, dir, _) = start_harness(english(), 580.0);
+    let root = dir.path().join("photos");
+    let level2 = root.join("sub1").join("sub2");
+    std::fs::create_dir_all(&level2).unwrap();
+    let img1 = root.join("top.png");
+    let img2 = level2.join("nested.png");
+    png(&img1);
+    png(&img2);
+
+    let uri = url::Url::from_directory_path(&root).unwrap().to_string();
+    assert!(uri.ends_with('/'));
+
+    app.wait_for("id:drop-zone").unwrap();
+    app.drop_files("id:drop-zone", vec![uri]).unwrap();
+    app.wait_until("nested folder imported", Duration::from_secs(5), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    assert_eq!(app.screen().count("text:top.png").unwrap(), 1);
+    assert_eq!(app.screen().count("text:nested.png").unwrap(), 1);
+}

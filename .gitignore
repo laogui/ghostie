@@ -21,6 +21,7 @@ dist/
 /.planning/
 /agent-tools/
 *.log
+.wrangler/
 
 # Manual sample images and icon drafts. Tests do not read these.
 /test/

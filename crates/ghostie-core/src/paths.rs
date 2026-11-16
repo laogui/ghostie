@@ -122,7 +122,7 @@ pub fn is_supported_image(path: &Path) -> bool {
     ImageFormat::from_path(path).is_some()
 }
 
-/// Files and folders. Folders are scanned recursively. Symlinks are skipped.
+/// Files and folders. Folders are scanned recursively, following symlinks with cycle detection.
 /// Which files a folder scan leaves out, so dropping a folder that was already
 /// compressed does not feed Ghostie's own results back in (`a-min-min.png`).
 ///
@@ -136,6 +136,13 @@ pub struct ScanFilter {
     pub skip_dir_name: Option<String>,
     /// Skip this folder (the current custom output folder).
     pub skip_dir: Option<PathBuf>,
+}
+
+/// Result of scanning dropped/picked paths for supported image files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    pub files: Vec<PathBuf>,
+    pub permission_denied: bool,
 }
 
 impl ScanFilter {
@@ -185,13 +192,31 @@ pub fn collect_image_files_filtered(
     filter: &ScanFilter,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+    collect_image_files_report(paths, filter, cancel).files
+}
+
+/// Scan files and folders, recording whether any directory/file was unreadable due to permissions.
+pub fn collect_image_files_report(
+    paths: &[PathBuf],
+    filter: &ScanFilter,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> ScanReport {
+    let mut report = ScanReport::default();
     let mut seen = HashSet::new();
+    let mut visited_dirs = HashSet::new();
     for path in paths {
-        collect_one(path, filter, true, cancel, &mut out, &mut seen);
+        collect_one(
+            path,
+            filter,
+            true,
+            cancel,
+            &mut report,
+            &mut seen,
+            &mut visited_dirs,
+        );
     }
-    out.sort();
-    out
+    report.files.sort();
+    report
 }
 
 fn collect_one(
@@ -199,29 +224,43 @@ fn collect_one(
     filter: &ScanFilter,
     top_level: bool,
     cancel: Option<&std::sync::atomic::AtomicBool>,
-    out: &mut Vec<PathBuf>,
+    report: &mut ScanReport,
     seen: &mut HashSet<PathBuf>,
+    visited_dirs: &mut HashSet<PathBuf>,
 ) {
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
         return;
     }
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::PermissionDenied {
+                report.permission_denied = true;
+            }
+            return;
+        }
     };
-    if meta.file_type().is_symlink() {
-        return;
-    }
     if meta.is_dir() {
         if !top_level && filter.skips_dir(path) {
             return;
         }
-        let Ok(rd) = fs::read_dir(path) else {
+        let dir_key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !visited_dirs.insert(dir_key) {
             return;
+        }
+        let rd = match fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    report.permission_denied = true;
+                }
+                return;
+            }
         };
         let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         children.sort();
         for child in children {
-            collect_one(&child, filter, false, cancel, out, seen);
+            collect_one(&child, filter, false, cancel, report, seen, visited_dirs);
         }
         return;
     }
@@ -238,7 +277,7 @@ fn collect_one(
     }
     let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if seen.insert(key.clone()) {
-        out.push(key);
+        report.files.push(key);
     }
 }
 
@@ -430,6 +469,29 @@ mod tests {
         // A file named explicitly is always imported.
         let explicit = collect_image_files_filtered(&[dir.join("a-min.png")], &filter, None);
         assert_eq!(explicit.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_follows_symlink_folders_and_breaks_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("ghostie-scan-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("real");
+        let deep = target.join("level1").join("level2");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.png"), b"png").unwrap();
+
+        let link_root = dir.join("linked-root");
+        symlink(&target, &link_root).unwrap();
+        symlink(&target, deep.join("cycle")).unwrap();
+        symlink(dir.join("missing"), target.join("broken")).unwrap();
+
+        let found = collect_image_files(std::slice::from_ref(&link_root));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file_name().unwrap(), "deep.png");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -52,9 +52,29 @@ macOS 安装包要求 **macOS 14** 或更新版本。Windows 安装版要求 Win
 
 建议使用最小权限的专用 Token，不要使用 Global API Key。部署工作流不需要额外修改 DNS 或 Cloudflare Pages 项目设置。
 
-## 本地打包
+## 本地打包与一键发布
 
 先安装 NSH CLI 0.4.0（`NSH_VERSION=v0.4.0`，安装脚本见 <https://nsh.dev/docs/installation>）。脚本用它生成资源包，再换上已经编译好的 `ghostie` 可执行文件，窗口尺寸保持 580×660。macOS 包只做 ad-hoc 签名，没有公证。
+
+### 一键发布 macOS 并更新官网
+
+当 GitHub Actions 额度不可用时，可以在本地使用 `scripts/release-local.sh` 一次完成检查、macOS 双架构打包、GitHub Release 上传和 Cloudflare Pages 官网部署（需提前登录 `gh` 和 `wrangler`，或在 `.env` 中配置 `CLOUDFLARE_ACCOUNT_ID` 与 `CLOUDFLARE_API_TOKEN`）：
+
+```bash
+# 仅首次需要：添加 Intel Mac 编译目标并登录 Cloudflare
+rustup target add x86_64-apple-darwin
+npx wrangler login
+
+# 本地试跑（只打包和生成 dist/website，不推送 Tag / Release / Cloudflare）
+bash scripts/release-local.sh --dry-run
+
+# 正式发布当前版本到 GitHub Release 并更新 Cloudflare Pages
+bash scripts/release-local.sh
+# 若已在 Windows 上生成安装包并放入 dist/，可附带上传：
+# bash scripts/release-local.sh --with-windows
+```
+
+### 分平台手动打包
 
 ```bash
 # Apple 芯片；Intel Mac 把 target 换成 x86_64-apple-darwin
