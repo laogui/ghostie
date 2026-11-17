@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn file_urls_decode_unicode_spaces_and_percent_without_accepting_remote_urls() {
-        let path = PathBuf::from("/tmp/幽灵 100%.png");
+        let path = std::env::temp_dir().join("幽灵 100%.png");
         let uri = url::Url::from_file_path(&path).unwrap().to_string();
         assert_eq!(file_urls(vec![uri]).unwrap(), vec![path]);
         assert!(file_urls(vec!["https://example.com/a.png".into()]).is_err());
