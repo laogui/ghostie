@@ -4,7 +4,7 @@
 
 ## CI
 
-[Build desktop apps](../.github/workflows/build.yml) 工作流会在推送任意分支、提交 Pull Request 或手动点击 **Run workflow** 时运行。macOS 与 Windows 依次执行 `cargo fmt` 检查、工作区测试、release 编译和打包。Linux 只做检查、测试和编译，不上传安装包。另有一个 Rust 1.92 的 macOS 编译检查。
+[Build desktop apps](../.github/workflows/build.yml) 工作流会在推送 `v*` 标签或手动点击 **Run workflow** 时运行。macOS 与 Windows 依次执行 `cargo fmt` 检查、工作区测试、release 编译和打包。Linux 只做检查、测试和编译，不上传安装包。另有一个 Rust 1.92 的 macOS 编译检查。
 
 构建完成后，可以在 Actions 运行页面底部的 **Artifacts** 下载安装包，保留 14 天：
 
@@ -28,7 +28,7 @@ macOS 安装包要求 **macOS 14** 或更新版本。Windows 安装版要求 Win
 
 3. 标签必须和 workspace 版本号一致。三个平台都构建成功后，工作流会自动创建 GitHub Release，并上传四个安装包和 `SHA256SUMS.txt`。
 
-`v0.2.0-beta.1` 这类带 `-` 的标签会标记为预发布。重新运行同一个标签的构建会覆盖对应附件。普通推送只生成 Artifacts，不会创建 Release。
+`v0.2.0-beta.1` 这类带 `-` 的标签会标记为预发布。重新运行同一个标签的构建会覆盖对应附件。手动运行只生成 Artifacts，不会创建 Release。
 
 > [!NOTE]
 > 桌面端 CI 不需要配置任何 Secrets。macOS 包只做 ad-hoc 签名，没有经过 Apple 公证；Windows 包没有代码签名。官网自动部署需要的 Cloudflare 凭据见下文。

@@ -23,6 +23,10 @@ dist/
 *.log
 .wrangler/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Manual sample images and icon drafts. Tests do not read these.
 /test/
 /output/
