@@ -4,7 +4,8 @@
 
 ## CI
 
-[Build desktop apps](../.github/workflows/build.yml) 工作流会在推送 `v*` 标签或手动点击 **Run workflow** 时运行。macOS 与 Windows 依次执行 `cargo fmt` 检查、工作区测试、release 编译和打包。Linux 只做检查、测试和编译，不上传安装包。另有一个 Rust 1.92 的 macOS 编译检查。
+- [CI](../.github/workflows/ci.yml) 工作流会在推送到 `master` 分支或提交 Pull Request 时运行（同一 PR 的新提交会自动取消旧任务），在 Ubuntu 24.04 上依次执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 和 `cargo test --workspace --locked`。
+- [Build desktop apps](../.github/workflows/build.yml) 工作流会在推送 `v*` 标签或手动点击 **Run workflow** 时运行。macOS 与 Windows 依次执行 `cargo fmt` 检查、Clippy 检查、工作区测试、release 编译和打包（NSH CLI 0.4.0 通过固定版本的发布归档包与 SHA-256 校验和安装）。Linux 只做检查、测试和编译，不上传安装包。另有一个 Rust 1.92 的 macOS 编译检查。
 
 构建完成后，可以在 Actions 运行页面底部的 **Artifacts** 下载安装包，保留 14 天：
 

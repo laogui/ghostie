@@ -22,7 +22,7 @@ Options:
   --targets <list>   Comma-separated macOS Rust targets
                      (default: aarch64-apple-darwin,x86_64-apple-darwin)
   --with-windows     Include Ghostie-windows-x64-{setup.exe,portable.zip} from dist/
-  --skip-checks      Skip cargo fmt and cargo test
+  --skip-checks      Skip cargo fmt, clippy, and cargo test
   --skip-release     Skip git tag push and GitHub Release upload
   --skip-website     Skip Cloudflare Pages deployment
   --dry-run          Build, package, and prepare dist/website without pushing or deploying
@@ -116,11 +116,12 @@ load_env() {
 
 run_checks() {
   if [[ "$SKIP_CHECKS" -eq 1 ]]; then
-    echo "==> Skipping fmt and tests (--skip-checks)"
+    echo "==> Skipping fmt, clippy, and tests (--skip-checks)"
     return
   fi
-  echo "==> Checking formatting and running release tests"
+  echo "==> Checking formatting, running clippy, and running release tests"
   cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets --release --locked -- -D warnings
   cargo test --workspace --release --locked
 }
 

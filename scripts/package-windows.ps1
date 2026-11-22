@@ -30,6 +30,7 @@ $bundle = Join-Path $portable 'nsh'
 if (!(Test-Path $bundle)) { throw "NSH resource directory is missing: $bundle" }
 Copy-Item $binary $runner.FullName -Force
 Copy-Item LICENSE (Join-Path $portable 'LICENSE.txt') -Force
+Copy-Item 'crates/ghostie/assets/icons/LICENSE' (Join-Path $portable 'LICENSE-LUCIDE.txt') -Force
 
 $dist = Join-Path (Get-Location) 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null

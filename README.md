@@ -6,6 +6,7 @@
 
 **拖进来，就变小。** 一款本地运行、开源免费的桌面图片压缩工具。
 
+[![CI](https://github.com/laogui/ghostie/actions/workflows/ci.yml/badge.svg)](https://github.com/laogui/ghostie/actions/workflows/ci.yml)
 [![Build](https://github.com/laogui/ghostie/actions/workflows/build.yml/badge.svg)](https://github.com/laogui/ghostie/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/laogui/ghostie?include_prereleases)](https://github.com/laogui/ghostie/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -48,7 +49,7 @@
 - **精细控制**：PNG 优化等级（1–6，无损）、JPEG / WebP / AVIF 画质分别设置、缩放（保持宽高比或指定精确尺寸）、清除元数据、隔行扫描、Zopfli、优化透明像素、并行线程数等。
 - **安全输出**：保存到原目录或自定义目录，可以加子文件夹和文件名后缀（默认 `-min`）；同名文件默认跳过；结果变大时可以保留原图；可以保留文件时间戳。
 - **结果清楚**：每张图都显示缩略图、尺寸、压缩前后体积和节省比例，底部汇总总共节省的体积。
-- **细节处理**：缩放或转换时应用 EXIF 方向、保留 ICC 色彩配置，16 位 PNG 输出仍是 16 位；「保持原格式」时 JPEG 清除元数据不重新编码，不损失画质。
+- **细节处理**：缩放或转换时应用 EXIF 方向、保留 ICC 色彩配置（转为 AVIF 除外），16 位 PNG 输出仍是 16 位；「保持原格式」且不缩放时，JPEG 和 WebP 清除元数据都不重新编码，不损失画质。
 - **界面**：支持简体中文和 English，外观支持浅色、深色或跟随系统。
 
 ### 格式说明
@@ -56,11 +57,13 @@
 | 场景 | 行为 |
 | --- | --- |
 | PNG → PNG | oxipng 无损优化，不缩放时直接优化字节，不重新解码 |
-| 保持原格式的 JPEG | 只在开启清除元数据时清理附加信息，不重新编码，不损失画质 |
-| 保持原格式的 WebP / AVIF | 不重新编码，原样复制 |
+| 保持原格式的 JPEG | 只在开启清除元数据时无损清理附加信息，不重新编码，不损失画质；关闭时原样复制 |
+| 保持原格式的 WebP | 开启清除元数据时无损移除 EXIF / XMP 元数据，不重新编码；关闭时原样复制 |
 | 显式选择 JPEG / WebP，源文件已是该格式 | 按对应画质重新编码；结果不比原图小时，可按「结果变大时保留原图」回退 |
+| 缩放或转换格式（重新编码） | 应用 EXIF 方向并保留 ICC 色彩配置（转为 AVIF 除外）；重新编码后不保留非色彩类的 EXIF / XMP 元数据 |
 | JPEG / WebP / AVIF 输出 | **有损**编码，画质可以分别调节（默认 92 / 82 / 68）。转为 AVIF 时暂不保留 ICC |
-| 清除元数据（安全 / 全部） | 去掉不影响显示的附加信息，保留 ICC 等色彩配置，广色域图片不会因此变色 |
+| 清除元数据（安全 / 全部） | 在无损直通优化（PNG / JPEG / WebP）时去掉不影响显示的附加信息，保留 ICC 等色彩配置，广色域图片不会因此变色 |
+| 多页 TIFF | 「保持原格式」且不缩放时完整原样复制；需要缩放或转换格式时会拒绝处理并报错，不会静默丢页 |
 | AVIF 输入 | 暂不支持解码。不缩放时原样复制（包括显式选择 AVIF）；需要缩放或转为其他格式时会报错 |
 | 动图（GIF / WebP / APNG） | 只在不缩放、不转换时保留动画；需要缩放或转换时会拒绝处理并提示 |
 
@@ -135,6 +138,7 @@ docs/               # 产品文档与构建说明
 
 - AVIF 输入暂不能解码（需要 libdav1d），需要重新编码时会报错。
 - GIF 只在原样复制时保留动画，不支持输出 GIF。
+- 多页 TIFF 只在「保持原格式」且不缩放时完整复制，不支持缩放或转换格式。
 - JPEG 编码使用纯 Rust 的 `jpeg-encoder`，没有使用 mozjpeg，所以同等画质下的体积不是最优。
 - AVIF 编码（rav1e）比较慢。
 - 单边尺寸最大 32768 像素，单张输出最多 1 亿像素。

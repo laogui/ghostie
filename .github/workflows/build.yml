@@ -28,14 +28,23 @@ jobs:
             os: macos-15
             target: aarch64-apple-darwin
             artifact: macos-arm64
+            nsh_url: https://github.com/longbridge/nsh/releases/download/v0.4.0/nsh-macos-arm64.tar.gz
+            nsh_sha256: f63c3d57c31b28c9b34227aac81f099d1e0e61f1db552a6ec5127d114eaf59cb
+          # NSH v0.4.0 only ships a prebuilt macOS arm64 CLI; cross-compile
+          # x86_64-apple-darwin on macos-15 (matching scripts/release-local.sh)
+          # and run x86_64 tests via Rosetta 2.
           - name: macOS (Intel)
-            os: macos-15-intel
+            os: macos-15
             target: x86_64-apple-darwin
             artifact: macos-x64
+            nsh_url: https://github.com/longbridge/nsh/releases/download/v0.4.0/nsh-macos-arm64.tar.gz
+            nsh_sha256: f63c3d57c31b28c9b34227aac81f099d1e0e61f1db552a6ec5127d114eaf59cb
           - name: Windows (x64)
             os: windows-2022
             target: x86_64-pc-windows-msvc
             artifact: windows-x64
+            nsh_url: https://github.com/longbridge/nsh/releases/download/v0.4.0/nsh-windows-x86_64.zip
+            nsh_sha256: e4cc3893700a1fcceb974c73ef8e08bc94a47a7a85c96d797d49c16dde95dff3
     steps:
       - uses: actions/checkout@v7
 
@@ -49,6 +58,13 @@ jobs:
       - name: Configure macOS deployment target
         if: runner.os == 'macOS'
         run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
+
+      - name: Ensure Rosetta 2 for Intel cross-tests
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          if ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
 
       - name: Configure Windows runtime
         if: runner.os == 'Windows'
@@ -88,17 +104,49 @@ jobs:
 
       - name: Install NSH CLI
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          NSH_VERSION=v0.4.0 curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          archive="$work/nsh-macos-arm64.tar.gz"
+          curl -fsSL '${{ matrix.nsh_url }}' -o "$archive"
+          echo '${{ matrix.nsh_sha256 }}  '"$archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$work"
+          rm -rf "$HOME/.nsh"
+          mv "$work/nsh" "$HOME/.nsh"
+          "$HOME/.nsh/bin/nsh" --version
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
       - name: Install NSH CLI
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $env:NSH_VERSION = 'v0.4.0'
-          irm https://nsh.dev/install.ps1 | iex
-          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\nsh\bin"
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $work = Join-Path ([IO.Path]::GetTempPath()) ("nsh-" + [IO.Path]::GetRandomFileName())
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+            $zip = Join-Path $work 'nsh-windows-x86_64.zip'
+            Invoke-WebRequest -Uri '${{ matrix.nsh_url }}' -OutFile $zip
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+            $expected = '${{ matrix.nsh_sha256 }}'
+            if ($actual -ne $expected) {
+              throw "NSH archive SHA-256 mismatch: expected $expected, got $actual"
+            }
+            Expand-Archive -Path $zip -DestinationPath $work
+            $installDir = Join-Path $env:LOCALAPPDATA 'nsh'
+            if (Test-Path $installDir) {
+              Remove-Item -Recurse -Force $installDir
+            }
+            New-Item -ItemType Directory -Force (Split-Path -Parent $installDir) | Out-Null
+            Move-Item -Path (Join-Path $work 'nsh') -Destination $installDir
+          } finally {
+            Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          }
+          $bin = Join-Path $env:LOCALAPPDATA 'nsh\bin'
+          & (Join-Path $bin 'nsh.exe') --version
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
 
       - name: Package macOS application
         if: runner.os == 'macOS'
