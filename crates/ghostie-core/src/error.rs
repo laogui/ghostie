@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{current_locale, Locale};
+use crate::{current_locale, ImageFormat, Locale};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -13,10 +13,32 @@ pub enum Error {
     MissingOutputDir,
     /// The target exists and is not this image's own source.
     TargetExists(std::path::PathBuf),
+    /// Output filename collides with another item in the same batch.
+    BatchConflict,
     /// Resizing or converting would drop frames of an animated image.
     Animated,
-    /// The source is larger than the decode budget.
+    /// Resizing or converting would drop pages 2..N of a multi-page TIFF.
+    MultiPageTiff,
+    /// Decoding AVIF inputs for resize/conversion is not supported in this build.
+    AvifDecodeUnsupported,
+    /// Re-encoding to a legacy container (GIF / BMP / TIFF) is not supported.
+    ReencodeUnsupported(ImageFormat),
+    /// The source file or pixel dimensions exceed the decode budget.
     TooLarge,
+    /// Target output dimensions exceed the encode/resize budget.
+    OutputTooLarge,
+    /// The JPEG container structure is malformed or truncated.
+    CorruptJpeg,
+    /// The RIFF WebP container structure is malformed or truncated.
+    CorruptWebp,
+    /// WebP encoder received an unexpectedly short RGBA8 buffer.
+    InvalidWebpBuffer,
+    /// Pixel buffer setup or resampling failed.
+    Resize(String),
+    /// Processing was stopped via a cancellation token before completion.
+    Cancelled,
+    /// In-place source file changed on disk while optimization was running.
+    SourceModified,
     Config(String),
     Message(String),
 }
@@ -60,16 +82,71 @@ impl Error {
                     ),
                 }
             }
+            Self::BatchConflict => locale
+                .pick(
+                    "批处理中存在输出文件名冲突，为防互相覆盖已跳过。请启用「添加文件名后缀」或更换输出目录",
+                    "Output filename collides with another file in this batch and was skipped. Enable \"Add filename suffix\" or choose a different output folder",
+                )
+                .into(),
             Self::Animated => locale
                 .pick(
                     "检测到动态图片（GIF / APNG / 动态 WebP），缩放或转换格式会丢失动画帧，已跳过。如需原样保留，请设为「保持原格式」且宽高填 0",
                     "Animated image detected (GIF / APNG / animated WebP) — resizing or format conversion would drop frames, so it was skipped. Use \"Keep Original\" format with 0×0 dimensions to keep it intact",
                 )
                 .into(),
+            Self::MultiPageTiff => locale
+                .pick(
+                    "检测到多页 TIFF 文件，缩放或转换格式会丢失后续页面，已跳过。如需原样保留，请设为「保持原格式」且宽高填 0",
+                    "Multi-page TIFF detected — resizing or format conversion would drop pages 2+, so it was skipped. Use \"Keep Original\" format with 0×0 dimensions to keep it intact",
+                )
+                .into(),
+            Self::AvifDecodeUnsupported => locale
+                .pick(
+                    "当前版本暂不支持解码 AVIF 原图进行缩放或转为其他格式（支持将其他格式导出为 AVIF）。不缩放时会原样复制。",
+                    "Decoding AVIF inputs for resizing or converting to another format is not supported (exporting other formats to AVIF is supported). Without a resize, the file is copied as-is.",
+                )
+                .into(),
+            Self::ReencodeUnsupported(format) => {
+                let label = format.label();
+                match locale {
+                    Locale::ZhCn => format!(
+                        "暂不支持重新编码为 {label} 格式，请在「输出格式」中选择 PNG、WebP、AVIF 或 JPEG。"
+                    ),
+                    Locale::En => format!(
+                        "Re-encoding to {label} is not supported. Choose PNG, WebP, AVIF, or JPEG in Output Format."
+                    ),
+                }
+            }
             Self::TooLarge => locale
                 .pick(
-                    "图片尺寸超出处理上限（单边最大 32,768 px，总像素上限 1 亿），已跳过",
-                    "Image exceeds processing limits (max 32,768 px per edge, 100M pixels total)",
+                    "图片大小或尺寸超出处理上限（文件最大 512 MB，单边最大 32,768 px，总像素上限 1 亿），已跳过",
+                    "Image exceeds processing limits (max 512 MB file size, 32,768 px per edge, 100M pixels total)",
+                )
+                .into(),
+            Self::OutputTooLarge => locale
+                .pick(
+                    "目标尺寸超出处理上限（单边最大 32,768 px，总像素上限 1 亿）",
+                    "Target dimensions exceed processing limits (max 32,768 px per edge, 100M pixels total)",
+                )
+                .into(),
+            Self::CorruptJpeg => locale
+                .pick("JPEG 文件结构损坏", "The JPEG file structure is corrupted")
+                .into(),
+            Self::CorruptWebp => locale
+                .pick("WebP 文件结构损坏", "The WebP file structure is corrupted")
+                .into(),
+            Self::InvalidWebpBuffer => locale
+                .pick("WebP 像素缓冲长度不正确", "Invalid WebP pixel buffer length")
+                .into(),
+            Self::Resize(detail) => match locale {
+                Locale::ZhCn => format!("缩放失败（{detail}）"),
+                Locale::En => format!("Resize failed ({detail})"),
+            },
+            Self::Cancelled => locale.pick("已取消处理", "Optimization cancelled").into(),
+            Self::SourceModified => locale
+                .pick(
+                    "源文件在处理过程中被外部修改，为防止覆盖最新内容已中止写入",
+                    "Source file was modified externally during optimization; write aborted to preserve newer data",
                 )
                 .into(),
             Self::Config(err) => match locale {

@@ -108,12 +108,12 @@ pub fn detect_system_locale() -> Locale {
 
 /// Set the active process-wide locale used by default label and error formatters.
 pub fn set_current_locale(locale: Locale) {
-    CURRENT_LOCALE.store(locale.to_u8(), Ordering::Relaxed);
+    CURRENT_LOCALE.store(locale.to_u8(), Ordering::Release);
 }
 
 /// Read the active process-wide locale.
 pub fn current_locale() -> Locale {
-    Locale::from_u8(CURRENT_LOCALE.load(Ordering::Relaxed))
+    Locale::from_u8(CURRENT_LOCALE.load(Ordering::Acquire))
 }
 
 #[cfg(test)]

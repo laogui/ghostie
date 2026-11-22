@@ -827,3 +827,743 @@ fn sixteen_bit_png_stays_sixteen_bit_when_resized() {
     assert!(out.color().bytes_per_pixel() > 4, "{:?}", out.color());
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+    let crc = png_crc32(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn extract_idat_payload(single_png: &[u8]) -> Vec<u8> {
+    let mut idat = Vec::new();
+    let mut pos = 8;
+    while pos + 8 <= single_png.len() {
+        let len = u32::from_be_bytes(single_png[pos..pos + 4].try_into().unwrap()) as usize;
+        let name = &single_png[pos + 4..pos + 8];
+        if name == b"IDAT" {
+            idat.extend_from_slice(&single_png[pos + 8..pos + 8 + len]);
+        }
+        pos += 12 + len;
+    }
+    idat
+}
+
+fn sample_apng() -> Vec<u8> {
+    let frame1 = encode_png_rgba(4, 4, &[220u8; 4 * 4 * 4]).unwrap();
+    let frame2 = encode_png_rgba(4, 4, &[40u8; 4 * 4 * 4]).unwrap();
+    let idat1 = extract_idat_payload(&frame1);
+    let idat2 = extract_idat_payload(&frame2);
+
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    // Copy IHDR from frame1 (bytes 8..33).
+    out.extend_from_slice(&frame1[8..33]);
+
+    // pHYs: 2835x2835 px/m (~72 DPI), unit = meter (1).
+    let mut phys = Vec::new();
+    phys.extend_from_slice(&2835u32.to_be_bytes());
+    phys.extend_from_slice(&2835u32.to_be_bytes());
+    phys.push(1);
+    push_png_chunk(&mut out, b"pHYs", &phys);
+
+    // Strippable tEXt metadata.
+    let mut text = b"Comment\0".to_vec();
+    text.extend(std::iter::repeat_n(b'M', 1024));
+    push_png_chunk(&mut out, b"tEXt", &text);
+
+    // acTL: 2 frames, infinite loop (0).
+    let mut actl = Vec::new();
+    actl.extend_from_slice(&2u32.to_be_bytes());
+    actl.extend_from_slice(&0u32.to_be_bytes());
+    push_png_chunk(&mut out, b"acTL", &actl);
+
+    let make_fctl = |seq: u32| {
+        let mut fctl = Vec::with_capacity(26);
+        fctl.extend_from_slice(&seq.to_be_bytes());
+        fctl.extend_from_slice(&4u32.to_be_bytes()); // width
+        fctl.extend_from_slice(&4u32.to_be_bytes()); // height
+        fctl.extend_from_slice(&0u32.to_be_bytes()); // x_offset
+        fctl.extend_from_slice(&0u32.to_be_bytes()); // y_offset
+        fctl.extend_from_slice(&100u16.to_be_bytes()); // delay_num
+        fctl.extend_from_slice(&1000u16.to_be_bytes()); // delay_den
+        fctl.push(0); // dispose_op
+        fctl.push(0); // blend_op
+        fctl
+    };
+
+    push_png_chunk(&mut out, b"fcTL", &make_fctl(0));
+    push_png_chunk(&mut out, b"IDAT", &idat1);
+    push_png_chunk(&mut out, b"fcTL", &make_fctl(1));
+
+    let mut fdat = 2u32.to_be_bytes().to_vec();
+    fdat.extend_from_slice(&idat2);
+    push_png_chunk(&mut out, b"fdAT", &fdat);
+    push_png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[test]
+fn apng_animation_and_phys_survive_strip_all_and_extreme_preset() {
+    let dir = scratch("apng-extreme");
+    let input = dir.join("anim.png");
+    let apng = sample_apng();
+    assert!(is_animated(&apng, ImageFormat::Png));
+    fs::write(&input, &apng).unwrap();
+
+    let result = optimize_file(
+        &input,
+        &OptimizeOptions {
+            add_subfolder: false,
+            add_suffix: true,
+            keep_original_if_bigger: false,
+            ..OptimizeOptions::extreme()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(result.action, OutcomeAction::Optimized);
+    let out = fs::read(&result.output).unwrap();
+    assert!(
+        is_animated(&out, ImageFormat::Png),
+        "StripMode::All must keep APNG animated"
+    );
+    let chunks = png_chunk_names(&out);
+    assert!(chunks.contains(b"acTL"), "missing acTL: {chunks:?}");
+    assert_eq!(
+        chunks.iter().filter(|c| *c == b"fcTL").count(),
+        2,
+        "both fcTL chunks must survive: {chunks:?}"
+    );
+    assert!(chunks.contains(b"fdAT"), "missing fdAT: {chunks:?}");
+    assert!(chunks.contains(b"pHYs"), "missing pHYs: {chunks:?}");
+    assert!(
+        !chunks.contains(b"tEXt"),
+        "tEXt metadata should be stripped: {chunks:?}"
+    );
+
+    // Resizing or converting an APNG is still rejected to protect frames.
+    let err = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Webp,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Animated));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn corrupted_png_crc_is_rejected_without_clobbering_source() {
+    let dir = scratch("png-bad-crc");
+    let input = dir.join("damaged.png");
+    let mut broken = png(180);
+    // Flip a byte in the IDAT chunk's CRC (located right before the 12-byte IEND chunk).
+    let idat_crc_byte = broken.len() - 13;
+    broken[idat_crc_byte] ^= 0xFF;
+    fs::write(&input, &broken).unwrap();
+
+    let direct_err = optimize_png_bytes(&broken, &OptimizeOptions::default()).unwrap_err();
+    assert!(matches!(direct_err, Error::Png(_)), "got {direct_err:?}");
+
+    let file_err = optimize_file(
+        &input,
+        &OptimizeOptions {
+            add_suffix: false,
+            strip: StripMode::All,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(file_err, Error::Png(_)), "got {file_err:?}");
+    assert_eq!(
+        fs::read(&input).unwrap(),
+        broken,
+        "damaged source must not be overwritten"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Build a valid 1- or 2-page classic RGB8 uncompressed 2x2 TIFF in LE (`II*\0`) or BE (`MM\0*`).
+fn build_classic_tiff(little_endian: bool, multipage: bool) -> Vec<u8> {
+    let u16_bytes = |v: u16| -> [u8; 2] {
+        if little_endian {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    let u32_bytes = |v: u32| -> [u8; 4] {
+        if little_endian {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    let short_val_offset = |v: u16| -> [u8; 4] {
+        if little_endian {
+            [v as u8, (v >> 8) as u8, 0, 0]
+        } else {
+            [(v >> 8) as u8, v as u8, 0, 0]
+        }
+    };
+    let push_entry =
+        |buf: &mut Vec<u8>, tag: u16, field_type: u16, count: u32, val_or_off: [u8; 4]| {
+            buf.extend_from_slice(&u16_bytes(tag));
+            buf.extend_from_slice(&u16_bytes(field_type));
+            buf.extend_from_slice(&u32_bytes(count));
+            buf.extend_from_slice(&val_or_off);
+        };
+
+    // Layout:
+    // 0..8: header (IFD0 at offset 8)
+    // 8..110: IFD0 (2 + 8*12 + 4 = 102 bytes)
+    // 110..116: BitsPerSample [8, 8, 8] (6 bytes)
+    // 116..128: Page 1 RGB pixels (2x2x3 = 12 bytes)
+    // 128..230: IFD1 (if multipage, 102 bytes)
+    // 230..236: IFD1 BitsPerSample [8, 8, 8]
+    // 236..248: Page 2 RGB pixels (12 bytes)
+    let mut out = Vec::new();
+    out.extend_from_slice(if little_endian { b"II*\0" } else { b"MM\0*" });
+    out.extend_from_slice(&u32_bytes(8));
+
+    let write_ifd =
+        |buf: &mut Vec<u8>, bps_off: u32, strip_off: u32, next_ifd: u32, pixel_fill: u8| {
+            buf.extend_from_slice(&u16_bytes(8)); // 8 entries in ascending tag order
+            push_entry(buf, 256, 3, 1, short_val_offset(2)); // ImageWidth = 2
+            push_entry(buf, 257, 3, 1, short_val_offset(2)); // ImageLength = 2
+            push_entry(buf, 258, 3, 3, u32_bytes(bps_off)); // BitsPerSample = [8,8,8]
+            push_entry(buf, 259, 3, 1, short_val_offset(1)); // Compression = None
+            push_entry(buf, 262, 3, 1, short_val_offset(2)); // PhotometricInterpretation = RGB
+            push_entry(buf, 273, 4, 1, u32_bytes(strip_off)); // StripOffsets
+            push_entry(buf, 277, 3, 1, short_val_offset(3)); // SamplesPerPixel = 3
+            push_entry(buf, 279, 4, 1, u32_bytes(12)); // StripByteCounts = 12
+            buf.extend_from_slice(&u32_bytes(next_ifd));
+            for _ in 0..3 {
+                buf.extend_from_slice(&u16_bytes(8));
+            }
+            buf.extend(std::iter::repeat_n(pixel_fill, 12));
+        };
+
+    write_ifd(&mut out, 110, 116, if multipage { 128 } else { 0 }, 200);
+    if multipage {
+        write_ifd(&mut out, 230, 236, 0, 50);
+    }
+    out
+}
+
+#[test]
+fn multipage_tiff_rejected_on_transform_and_copied_intact_on_keep_original() {
+    assert!(!is_multipage_tiff(b""));
+    assert!(!is_multipage_tiff(b"II*\0\xFF\xFF\xFF\xFF"));
+    assert!(!is_multipage_tiff(&build_classic_tiff(true, false)));
+    assert!(!is_multipage_tiff(&build_classic_tiff(false, false)));
+
+    let dir = scratch("multipage-tiff");
+    for (name, le) in [("le.tif", true), ("be.tif", false)] {
+        let tiff = build_classic_tiff(le, true);
+        assert!(is_multipage_tiff(&tiff), "{name}");
+        let input = dir.join(name);
+        fs::write(&input, &tiff).unwrap();
+
+        let convert_err = optimize_file(
+            &input,
+            &OptimizeOptions {
+                output_format: OutputFormat::Png,
+                add_suffix: true,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(convert_err, Error::MultiPageTiff),
+            "{name}: {convert_err:?}"
+        );
+
+        let resize_err = optimize_file(
+            &input,
+            &OptimizeOptions {
+                output_format: OutputFormat::Original,
+                resize_width: 1,
+                shrink_only: true,
+                add_suffix: true,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(resize_err, Error::MultiPageTiff),
+            "{name}: {resize_err:?}"
+        );
+
+        let copied = optimize_file(
+            &input,
+            &OptimizeOptions {
+                output_format: OutputFormat::Original,
+                add_suffix: true,
+                strip: StripMode::All,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(copied.action, OutcomeAction::Copied);
+        assert_eq!(fs::read(&copied.output).unwrap(), tiff);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn append_webp_chunk(webp: &mut Vec<u8>, fourcc: &[u8; 4], data: &[u8], vp8x_flag: u8) {
+    assert_eq!(&webp[12..16], b"VP8X");
+    webp[20] |= vp8x_flag;
+    webp.extend_from_slice(fourcc);
+    webp.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    webp.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        webp.push(0);
+    }
+    let riff_size = (webp.len() - 8) as u32;
+    webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
+}
+
+#[test]
+fn webp_lossless_metadata_strip_handles_odd_padding_vp8x_flags_and_icc() {
+    let dir = scratch("webp-strip");
+    let mut webp = webp_with_icc(DISPLAY_P3_V4_ICC);
+    // Odd-sized EXIF (3001 bytes) and XMP (1503 bytes) chunks exercise RIFF 1-byte padding.
+    let mut exif = b"MM\0\x2A\0\0\0\x08\0\0\0\0\0\0".to_vec();
+    exif.resize(3001, b'E');
+    let xmp = vec![b'X'; 1503];
+    append_webp_chunk(&mut webp, b"EXIF", &exif, 0x08);
+    append_webp_chunk(&mut webp, b"XMP ", &xmp, 0x04);
+    assert_eq!(webp[20] & (0x20 | 0x08 | 0x04), 0x20 | 0x08 | 0x04);
+
+    let input = dir.join("meta.webp");
+    fs::write(&input, &webp).unwrap();
+    let before_rgba = image::load_from_memory(&webp).unwrap().to_rgba8();
+
+    let result = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            strip: StripMode::Safe,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(result.action, OutcomeAction::Optimized);
+    assert!(result.new_size < result.original_size);
+
+    let stripped = fs::read(&result.output).unwrap();
+    let riff_size = u32::from_le_bytes(stripped[4..8].try_into().unwrap()) as usize;
+    assert_eq!(riff_size + 8, stripped.len());
+    assert!(!stripped.windows(4).any(|w| w == b"EXIF"));
+    assert!(!stripped.windows(4).any(|w| w == b"XMP "));
+    assert_eq!(
+        stripped[20] & (0x08 | 0x04),
+        0,
+        "VP8X EXIF & XMP flags must be cleared"
+    );
+    assert_ne!(stripped[20] & 0x20, 0, "VP8X ICCP flag must remain set");
+    assert_eq!(read_icc(&stripped).as_deref(), Some(DISPLAY_P3_V4_ICC));
+    assert_eq!(
+        image::load_from_memory(&stripped).unwrap().to_rgba8(),
+        before_rgba
+    );
+
+    // Stripping an already-clean WebP returns `Copied` without rewriting bytes.
+    let second = optimize_file(
+        &result.output,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            strip: StripMode::All,
+            suffix: "-again".into(),
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(second.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&second.output).unwrap(), stripped);
+
+    // Animated WebP (`VP8X` animation bit 0x02 + `ANIM` + two `ANMF` chunks + `EXIF`)
+    // keeps all animation chunks and `is_animated == true` when stripping metadata.
+    let single = webp::Encoder::from_rgb(&[120u8; 4 * 4 * 3], 4, 4)
+        .encode(90.0)
+        .to_vec();
+    assert_eq!(&single[12..16], b"VP8 ");
+    let vp8_bitstream = &single[12..]; // `VP8 ` chunk header + payload (+ pad)
+    let make_anmf = |duration_ms: u32| {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // x=0, y=0 (24-bit LE)
+        frame.extend_from_slice(&[3, 0, 0, 3, 0, 0]); // w-1=3, h-1=3 (24-bit LE)
+        frame.extend_from_slice(&duration_ms.to_le_bytes()[..3]);
+        frame.push(0); // flags
+        frame.extend_from_slice(vp8_bitstream);
+        frame
+    };
+    let mut anim_webp = Vec::new();
+    anim_webp.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+    // VP8X (10 bytes): animation flag 0x02, canvas 4x4 -> w-1=3, h-1=3
+    anim_webp.extend_from_slice(b"VP8X");
+    anim_webp.extend_from_slice(&10u32.to_le_bytes());
+    anim_webp.extend_from_slice(&[0x02, 0, 0, 0, 3, 0, 0, 3, 0, 0]);
+    // ANIM (6 bytes): bg color + loop count 0
+    anim_webp.extend_from_slice(b"ANIM");
+    anim_webp.extend_from_slice(&6u32.to_le_bytes());
+    anim_webp.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    for ms in [80u32, 120] {
+        let anmf = make_anmf(ms);
+        anim_webp.extend_from_slice(b"ANMF");
+        anim_webp.extend_from_slice(&(anmf.len() as u32).to_le_bytes());
+        anim_webp.extend_from_slice(&anmf);
+        if anmf.len() % 2 == 1 {
+            anim_webp.push(0);
+        }
+    }
+    let riff_len = (anim_webp.len() - 8) as u32;
+    anim_webp[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    append_webp_chunk(&mut anim_webp, b"EXIF", &exif, 0x08);
+    assert!(is_animated(&anim_webp, ImageFormat::Webp));
+
+    let anim_in = dir.join("anim.webp");
+    fs::write(&anim_in, &anim_webp).unwrap();
+    let anim_res = optimize_file(
+        &anim_in,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            strip: StripMode::All,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(anim_res.action, OutcomeAction::Optimized);
+    let anim_out = fs::read(&anim_res.output).unwrap();
+    assert!(is_animated(&anim_out, ImageFormat::Webp));
+    assert!(!anim_out.windows(4).any(|w| w == b"EXIF"));
+    assert_eq!(anim_out[20] & 0x08, 0);
+    assert_eq!(anim_out.windows(4).filter(|w| *w == b"ANMF").count(), 2);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn jpeg_marker_order(bytes: &[u8]) -> Vec<u8> {
+    assert!(bytes.starts_with(&[0xFF, 0xD8]));
+    let mut markers = Vec::new();
+    let mut pos = 2;
+    while pos + 1 < bytes.len() {
+        while bytes.get(pos) == Some(&0xFF) && bytes.get(pos + 1) == Some(&0xFF) {
+            pos += 1;
+        }
+        assert_eq!(bytes[pos], 0xFF);
+        let marker = bytes[pos + 1];
+        markers.push(marker);
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            pos += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
+        pos += 2 + len;
+    }
+    markers
+}
+
+#[test]
+fn jpeg_strip_places_app1_before_dqt_sof_and_differentiates_safe_vs_all() {
+    // Start with a rotated JPEG carrying EXIF orientation=6, ICC profile, JFIF APP0, and COM.
+    let mut jpeg = jpeg_with_exif_orientation(32, 16, 6);
+    let mut icc_payload = b"ICC_PROFILE\0\x01\x01".to_vec();
+    icc_payload.extend_from_slice(DISPLAY_P3_V4_ICC);
+    let mut app2 = vec![0xFF, 0xE2];
+    app2.extend_from_slice(&((icc_payload.len() + 2) as u16).to_be_bytes());
+    app2.extend(icc_payload);
+    let com_body = b"Camera Serial 123456";
+    let mut com = vec![0xFF, 0xFE];
+    com.extend_from_slice(&((com_body.len() + 2) as u16).to_be_bytes());
+    com.extend_from_slice(com_body);
+    jpeg.splice(2..2, app2);
+    jpeg.splice(2..2, com);
+
+    let safe = strip_jpeg_metadata(&jpeg, StripMode::Safe).unwrap();
+    let all = strip_jpeg_metadata(&jpeg, StripMode::All).unwrap();
+    assert!(
+        all.len() < safe.len(),
+        "StripMode::All ({}) should strip JFIF APP0 and be smaller than Safe ({})",
+        all.len(),
+        safe.len()
+    );
+
+    let safe_markers = jpeg_marker_order(&safe);
+    let all_markers = jpeg_marker_order(&all);
+    // Safe keeps APP0 (0xE0) followed immediately by minimal Exif APP1 (0xE1), before DQT/SOF.
+    assert_eq!(&safe_markers[..3], &[0xE0, 0xE1, 0xE2], "{safe_markers:x?}");
+    // All drops APP0, placing minimal Exif APP1 (0xE1) immediately after SOI, before DQT/SOF.
+    assert_eq!(&all_markers[..2], &[0xE1, 0xE2], "{all_markers:x?}");
+    let first_table_or_sof = |m: &[u8]| {
+        m.iter()
+            .position(|&x| matches!(x, 0xDB | 0xC0..=0xCF))
+            .unwrap()
+    };
+    assert!(
+        safe_markers.iter().position(|&x| x == 0xE1).unwrap() < first_table_or_sof(&safe_markers)
+    );
+    assert!(
+        all_markers.iter().position(|&x| x == 0xE1).unwrap() < first_table_or_sof(&all_markers)
+    );
+
+    for out in [&safe, &all] {
+        assert!(!out.windows(com_body.len()).any(|w| w == com_body));
+        assert_eq!(read_icc(out).as_deref(), Some(DISPLAY_P3_V4_ICC));
+        use image::ImageDecoder;
+        let mut decoder = image::ImageReader::new(std::io::Cursor::new(out))
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(
+            decoder.orientation().unwrap(),
+            image::metadata::Orientation::Rotate90
+        );
+        assert_eq!(
+            image::load_from_memory(out).unwrap().to_rgb8(),
+            image::load_from_memory(&jpeg).unwrap().to_rgb8()
+        );
+    }
+}
+
+#[test]
+fn cancellation_before_write_prevents_disk_mutation_and_preserves_real_errors() {
+    let dir = scratch("cancel-write-and-errors");
+
+    // 1. Pre-cancelled batch emits Cancelled without emitting initial 0.02 Progress.
+    let pre_in = dir.join("pre.png");
+    fs::write(&pre_in, png(90)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    run_batch(
+        vec![BatchItem::new(1, pre_in)],
+        OptimizeOptions::default(),
+        Arc::new(AtomicBool::new(true)),
+        tx,
+    );
+    let pre_events: Vec<_> = rx.iter().collect();
+    assert_eq!(pre_events.len(), 1, "{pre_events:?}");
+    assert!(matches!(pre_events[0], JobEvent::Cancelled { id: 1 }));
+
+    // 2. Cancelling at progress >= 0.9 (after encode, right before atomic_write_mode)
+    // leaves an in-place source file untouched and creates no output file.
+    let inplace = dir.join("inplace.png");
+    let mut shrinkable = png(120);
+    let mut text = b"Comment\0".to_vec();
+    text.extend(std::iter::repeat_n(b'Z', 8192));
+    let iend_pos = shrinkable.windows(4).position(|w| w == b"IEND").unwrap() - 4;
+    let mut text_chunk = Vec::new();
+    push_png_chunk(&mut text_chunk, b"tEXt", &text);
+    shrinkable.splice(iend_pos..iend_pos, text_chunk);
+    fs::write(&inplace, &shrinkable).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let err = optimize_file_cancellable(
+        &inplace,
+        &OptimizeOptions {
+            add_suffix: false,
+            strip: StripMode::All,
+            ..Default::default()
+        },
+        None,
+        Some(&cancel),
+        &|p| {
+            if p >= 0.9 {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "got {err:?}");
+    assert_eq!(
+        fs::read(&inplace).unwrap(),
+        shrinkable,
+        "in-place source must not be overwritten after cancel"
+    );
+
+    // 3. Real I/O and corrupt-image errors are NEVER masked as Cancelled even if
+    // `cancel` becomes true while the worker is failing inside `optimize_png_bytes`.
+    let corrupt_path = dir.join("corrupt.png");
+    let mut bad_png = png(77);
+    let iend_at = bad_png.windows(4).position(|w| w == b"IEND").unwrap() - 4;
+    let idat_at = bad_png.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    // Corrupt IDAT CRC first, then insert bulky valid tEXt chunks before IDAT so
+    // `optimize_png_bytes` spends measurable time verifying CRCs after `Progress(0.45)`.
+    bad_png[iend_at - 1] ^= 0xFF;
+    let mut padding_chunks = Vec::new();
+    let payload = vec![b'P'; 65_536];
+    for _ in 0..32 {
+        push_png_chunk(&mut padding_chunks, b"tEXt", &payload);
+    }
+    bad_png.splice(idat_at..idat_at, padding_chunks);
+    fs::write(&corrupt_path, &bad_png).unwrap();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let (relay_tx, relay_rx) = mpsc::channel();
+    let cancel_flipper = cancel.clone();
+    let flipper = std::thread::spawn(move || {
+        for ev in rx {
+            if matches!(ev, JobEvent::Progress { progress, .. } if progress >= 0.45) {
+                cancel_flipper.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            relay_tx.send(ev).unwrap();
+        }
+    });
+    run_batch(
+        vec![BatchItem::new(42, corrupt_path)],
+        OptimizeOptions {
+            threads: ThreadSetting::Fixed(1),
+            ..Default::default()
+        },
+        cancel.clone(),
+        tx,
+    );
+    flipper.join().unwrap();
+    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    let events: Vec<_> = relay_rx.iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, JobEvent::Failed { id: 42, .. })),
+        "corrupt PNG error was masked as Cancelled: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, JobEvent::Cancelled { .. })),
+        "must not emit Cancelled on real error: {events:?}"
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn external_source_modification_aborts_in_place_overwrite() {
+    let dir = scratch("source-modified");
+    let input = dir.join("live.png");
+    let mut original = png(50);
+    let iend_pos = original.windows(4).position(|w| w == b"IEND").unwrap() - 4;
+    let mut extra = Vec::new();
+    push_png_chunk(&mut extra, b"tEXt", &vec![b'A'; 4096]);
+    original.splice(iend_pos..iend_pos, extra);
+    fs::write(&input, &original).unwrap();
+
+    let newer_external = png(210);
+    let modified_once = AtomicBool::new(false);
+    let err = optimize_file(
+        &input,
+        &OptimizeOptions {
+            add_suffix: false,
+            strip: StripMode::All,
+            ..Default::default()
+        },
+        &|p| {
+            if p >= 0.8 && !modified_once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                fs::write(&input, &newer_external).unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::SourceModified), "got {err:?}");
+    assert_eq!(
+        fs::read(&input).unwrap(),
+        newer_external,
+        "external edit made mid-encode must not be clobbered"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn probe_header_bounded_limits_and_structured_error_localization() {
+    let dir = scratch("probe-and-limits");
+
+    // Misnamed extension: `probe_header` sniffs magic bytes without decoding pixels.
+    let misnamed = dir.join("actually_png.jpg");
+    let raw_png = encode_png_rgba(6, 4, &[123; 6 * 4 * 4]).unwrap();
+    fs::write(&misnamed, &raw_png).unwrap();
+    let header_probe = probe_header(&misnamed);
+    assert_eq!(header_probe.format, Some(ImageFormat::Png));
+    assert_eq!(
+        (header_probe.width, header_probe.height),
+        (Some(6), Some(4))
+    );
+    assert!(header_probe.thumbnail_png.is_none());
+    assert_eq!(header_probe.file_size, raw_png.len() as u64);
+
+    // Crafted PNG header claiming dimensions > MAX_EDGE is rejected as Error::TooLarge
+    // in both Keep Original and thumbnail_png before allocating pixels.
+    let huge_path = dir.join("bomb.bmp");
+    let mut huge_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(MAX_EDGE + 1).to_be_bytes());
+    ihdr.extend_from_slice(&64u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    push_png_chunk(&mut huge_png, b"IHDR", &ihdr);
+    push_png_chunk(&mut huge_png, b"IEND", &[]);
+    fs::write(&huge_path, &huge_png).unwrap();
+
+    assert!(matches!(
+        thumbnail_png(&huge_path, 72),
+        Err(Error::TooLarge)
+    ));
+    assert!(matches!(
+        optimize_file(&huge_path, &OptimizeOptions::default(), &|_| {}),
+        Err(Error::TooLarge)
+    ));
+
+    // Structured errors format dynamically in any requested locale without racing on CURRENT_LOCALE.
+    set_current_locale(Locale::ZhCn);
+    let errs = [
+        Error::MultiPageTiff,
+        Error::Cancelled,
+        Error::SourceModified,
+        Error::AvifDecodeUnsupported,
+        Error::ReencodeUnsupported(ImageFormat::Gif),
+        Error::OutputTooLarge,
+        Error::CorruptJpeg,
+        Error::CorruptWebp,
+    ];
+    for err in &errs {
+        let zh = err.localized_message(Locale::ZhCn);
+        let en = err.localized_message(Locale::En);
+        assert_ne!(zh, en, "{err:?}");
+        assert!(
+            en.is_ascii() || en.contains('×'),
+            "unexpected non-English copy: {en}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -4,30 +4,36 @@
 //! in the destination directory and is renamed into place, so a crash or a
 //! failed encode cannot truncate the original.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
-use fast_image_resize::images::Image;
+use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, Resizer};
 use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, Limits};
+use image::{DynamicImage, EncodableLayout, ExtendedColorType, ImageDecoder, ImageEncoder, Limits};
 use rayon::prelude::*;
 
 use crate::paths::{output_path, resolve_format};
-use crate::{current_locale, Error, InterlaceMode, Locale, OptimizeOptions, StripMode};
+use crate::{Error, InterlaceMode, OptimizeOptions, StripMode};
 
 /// Largest image (input or output) the pipeline will decode or allocate.
 pub const MAX_PIXELS: u64 = 100_000_000;
 /// Largest single edge the pipeline will decode or allocate.
 pub const MAX_EDGE: u32 = 32_768;
+/// Largest input file size (512 MiB) read into memory.
+pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Approximate cap (~1.5 GiB) on concurrent decoded pixel buffers across a batch.
+const BATCH_PIXEL_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -211,6 +217,58 @@ fn gif_frame_count(bytes: &[u8]) -> usize {
     frames
 }
 
+/// Whether `bytes` is a classic little- or big-endian TIFF containing more than one IFD page.
+pub fn is_multipage_tiff(bytes: &[u8]) -> bool {
+    if bytes.len() < 8 {
+        return false;
+    }
+    let le = match &bytes[0..4] {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return false,
+    };
+    let read_u16 = |b: &[u8]| -> u16 {
+        let arr = [b[0], b[1]];
+        if le {
+            u16::from_le_bytes(arr)
+        } else {
+            u16::from_be_bytes(arr)
+        }
+    };
+    let read_u32 = |b: &[u8]| -> u32 {
+        let arr = [b[0], b[1], b[2], b[3]];
+        if le {
+            u32::from_le_bytes(arr)
+        } else {
+            u32::from_be_bytes(arr)
+        }
+    };
+    let ifd0_offset = read_u32(&bytes[4..8]) as usize;
+    if ifd0_offset < 8 {
+        return false;
+    }
+    let Some(count_bytes) = ifd0_offset
+        .checked_add(2)
+        .and_then(|end| bytes.get(ifd0_offset..end))
+    else {
+        return false;
+    };
+    let entry_count = usize::from(read_u16(count_bytes));
+    let Some(next_pos) = ifd0_offset
+        .checked_add(2)
+        .and_then(|p| p.checked_add(entry_count * 12))
+    else {
+        return false;
+    };
+    let Some(next_bytes) = next_pos
+        .checked_add(4)
+        .and_then(|end| bytes.get(next_pos..end))
+    else {
+        return false;
+    };
+    read_u32(next_bytes) != 0
+}
+
 #[derive(Debug, Clone)]
 pub struct Probe {
     pub file_size: u64,
@@ -220,28 +278,48 @@ pub struct Probe {
     pub thumbnail_png: Option<Vec<u8>>,
 }
 
-pub fn probe_image(path: &Path) -> Probe {
+/// Fast header-only probe: reads file size, sniffs format via first 64 bytes
+/// (with extension fallback), and reads image dimensions without decoding pixels.
+pub fn probe_header(path: &Path) -> Probe {
     let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let format = ImageFormat::from_path(path);
-    let dims = image::image_dimensions(path).ok();
-    // Thumbnails of huge files are skipped so a batch of raw scans stays bounded.
-    let small_enough = dims.is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 40_000_000);
-    let thumbnail_png = if file_size > 0 && file_size <= 80 * 1024 * 1024 && small_enough {
-        thumbnail_png(path, 72).ok()
-    } else {
-        None
-    };
+    let mut header = [0u8; 64];
+    let format = fs::File::open(path)
+        .ok()
+        .and_then(|mut file| file.read(&mut header).ok())
+        .and_then(|len| sniff_format(&header[..len], path))
+        .or_else(|| ImageFormat::from_path(path));
+    let dims = image::image_dimensions(path).ok().or_else(|| {
+        image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    });
     Probe {
         file_size,
         width: dims.map(|(w, _)| w),
         height: dims.map(|(_, h)| h),
         format,
-        thumbnail_png,
+        thumbnail_png: None,
     }
 }
 
+pub fn probe_image(path: &Path) -> Probe {
+    let mut probe = probe_header(path);
+    // Thumbnails of huge files are skipped so a batch of raw scans stays bounded.
+    let small_enough = probe
+        .width
+        .zip(probe.height)
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 40_000_000);
+    if probe.file_size > 0 && probe.file_size <= 80 * 1024 * 1024 && small_enough {
+        probe.thumbnail_png = thumbnail_png(path, 72).ok();
+    }
+    probe
+}
+
 pub fn thumbnail_png(path: &Path, max_edge: u32) -> Result<Vec<u8>, Error> {
-    let bytes = fs::read(path)?;
+    let (bytes, _) = read_bounded_file(path)?;
     let image = decode_oriented(&bytes)?.image;
     let thumb = image.thumbnail(max_edge.max(1), max_edge.max(1)).to_rgba8();
     let (w, h) = thumb.dimensions();
@@ -372,6 +450,63 @@ pub enum JobEvent {
     Cancelled { id: u64 },
 }
 
+struct MemoryBudget {
+    cap: u64,
+    state: Mutex<u64>,
+    cvar: Condvar,
+}
+
+struct BudgetPermit<'a> {
+    budget: &'a MemoryBudget,
+    bytes: u64,
+}
+
+impl MemoryBudget {
+    fn new(cap: u64) -> Self {
+        Self {
+            cap,
+            state: Mutex::new(0),
+            cvar: Condvar::new(),
+        }
+    }
+
+    /// Acquire decoded-pixel budget. Always lets at least one worker proceed
+    /// when `*used == 0`, even if `bytes > self.cap`, so large items never deadlock.
+    fn acquire(&self, bytes: u64, cancel: Option<&AtomicBool>) -> Result<BudgetPermit<'_>, Error> {
+        let bytes = bytes.max(1);
+        let mut used = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while *used > 0 && used.saturating_add(bytes) > self.cap {
+            check_cancel(cancel)?;
+            let (next_used, _) = self
+                .cvar
+                .wait_timeout(used, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner());
+            used = next_used;
+        }
+        check_cancel(cancel)?;
+        *used = used.saturating_add(bytes);
+        Ok(BudgetPermit {
+            budget: self,
+            bytes,
+        })
+    }
+}
+
+impl Drop for BudgetPermit<'_> {
+    fn drop(&mut self) {
+        let mut used = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
+        *used = used.saturating_sub(self.bytes);
+        self.budget.cvar.notify_all();
+    }
+}
+
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), Error> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
 pub fn run_batch(
     items: Vec<BatchItem>,
     options: OptimizeOptions,
@@ -380,36 +515,39 @@ pub fn run_batch(
 ) {
     // Resolve the whole batch before writing: a flattened custom directory or
     // format conversion can otherwise overwrite a sibling input or another result.
-    let conflicts = batch_conflicts(&items, &options);
+    let conflicts = if cancel.load(Ordering::Acquire) {
+        HashSet::new()
+    } else {
+        batch_conflicts(&items, &options)
+    };
     let threads = options.threads.resolve().max(1);
     // Large AVIF encodes already use their own threads; avoid N×2 oversubscription.
     let mut options = options;
     options.avif_threads = if threads > 1 && items.len() > 1 { 1 } else { 2 };
     let options = options;
+    let budget = MemoryBudget::new(BATCH_PIXEL_BUDGET_BYTES);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
     let work = |item: &BatchItem| {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(JobEvent::Cancelled { id: item.id });
+        let id = item.id;
+        if cancel.load(Ordering::Acquire) {
+            let _ = tx.send(JobEvent::Cancelled { id });
             return;
         }
-        let id = item.id;
         if conflicts.contains(&id) {
             let _ = tx.send(JobEvent::Failed {
                 id,
-                message: current_locale()
-                    .pick(
-                        "批处理中存在输出文件名冲突，为防互相覆盖已跳过。请启用「添加文件名后缀」或更换输出目录",
-                        "Output filename collides with another file in this batch and was skipped. Enable \"Add filename suffix\" or choose a different output folder",
-                    )
-                    .into(),
+                message: Error::BatchConflict.to_string(),
             });
             return;
         }
+        let _ = tx.send(JobEvent::Progress { id, progress: 0.02 });
         let tx_progress = tx.clone();
-        let result = optimize_file_with(
+        let result = optimize_file_inner(
             &item.path,
             &options,
             item.replace_ok.as_deref(),
+            Some(&cancel),
+            Some(&budget),
             &|progress| {
                 let _ = tx_progress.send(JobEvent::Progress { id, progress });
             },
@@ -418,15 +556,14 @@ pub fn run_batch(
             Ok(outcome) => {
                 let _ = tx.send(JobEvent::Finished { id, outcome });
             }
+            Err(Error::Cancelled) => {
+                let _ = tx.send(JobEvent::Cancelled { id });
+            }
             Err(err) => {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send(JobEvent::Cancelled { id });
-                } else {
-                    let _ = tx.send(JobEvent::Failed {
-                        id,
-                        message: err.to_string(),
-                    });
-                }
+                let _ = tx.send(JobEvent::Failed {
+                    id,
+                    message: err.to_string(),
+                });
             }
         }
     };
@@ -519,6 +656,70 @@ fn batch_conflicts(items: &[BatchItem], options: &OptimizeOptions) -> HashSet<u6
     conflicts
 }
 
+struct SourceStamp {
+    len: u64,
+    mtime: filetime::FileTime,
+    perms: fs::Permissions,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+impl SourceStamp {
+    fn from_metadata(meta: &fs::Metadata, actual_len: u64) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: actual_len,
+            mtime: filetime::FileTime::from_last_modification_time(meta),
+            perms: meta.permissions(),
+            #[cfg(unix)]
+            dev_ino: (meta.dev(), meta.ino()),
+        }
+    }
+
+    fn verify_unmodified(&self, path: &Path) -> Result<(), Error> {
+        let cur = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::SourceModified);
+            }
+            Err(err) => return Err(Error::Io(err)),
+        };
+        let cur_mtime = filetime::FileTime::from_last_modification_time(&cur);
+        if cur.len() != self.len || cur_mtime != self.mtime {
+            return Err(Error::SourceModified);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (cur.dev(), cur.ino()) != self.dev_ino {
+                return Err(Error::SourceModified);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_bounded_file(input: &Path) -> Result<(Vec<u8>, SourceStamp), Error> {
+    let file = fs::File::open(input)?;
+    let meta = file.metadata()?;
+    let meta_len = meta.len();
+    if meta_len > MAX_FILE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let cap = usize::try_from(meta_len).map_err(|_| Error::TooLarge)?;
+    let mut bytes = Vec::with_capacity(cap);
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    let actual_len = bytes.len() as u64;
+    if actual_len > MAX_FILE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    if actual_len != meta_len {
+        return Err(Error::SourceModified);
+    }
+    Ok((bytes, SourceStamp::from_metadata(&meta, actual_len)))
+}
+
 pub fn optimize_file(
     input: &Path,
     options: &OptimizeOptions,
@@ -535,19 +736,47 @@ pub fn optimize_file_with(
     replace_ok: Option<&Path>,
     progress: &dyn Fn(f32),
 ) -> Result<OptimizeOutcome, Error> {
+    optimize_file_cancellable(input, options, replace_ok, None, progress)
+}
+
+/// [`optimize_file_with`] with cooperative cancellation before decode/encode and before disk commit.
+pub fn optimize_file_cancellable(
+    input: &Path,
+    options: &OptimizeOptions,
+    replace_ok: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    progress: &dyn Fn(f32),
+) -> Result<OptimizeOutcome, Error> {
+    optimize_file_inner(input, options, replace_ok, cancel, None, progress)
+}
+
+fn optimize_file_inner(
+    input: &Path,
+    options: &OptimizeOptions,
+    replace_ok: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    budget: Option<&MemoryBudget>,
+    progress: &dyn Fn(f32),
+) -> Result<OptimizeOutcome, Error> {
+    check_cancel(cancel)?;
     progress(0.06);
-    let original = fs::read(input)?;
-    let original_size = original.len() as u64;
+    let (original, stamp) = read_bounded_file(input)?;
+    let original_size = stamp.len;
     let sniffed = sniff_format(&original, input).ok_or(Error::UnsupportedFormat)?;
     let concrete = resolve_format(sniffed, options.output_format);
-    let dimensions = image::ImageReader::new(Cursor::new(&original))
-        .with_guessed_format()?
-        .into_dimensions();
+    let mut dim_reader = image::ImageReader::new(Cursor::new(&original)).with_guessed_format()?;
+    dim_reader.limits(decode_limits());
+    let dimensions = dim_reader.into_dimensions();
     let (width, height) = if sniffed == ImageFormat::Avif {
         dimensions.unwrap_or((0, 0))
     } else {
-        dimensions?
+        match dimensions {
+            Ok(dims) => dims,
+            Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
+            Err(err) => return Err(Error::Image(err)),
+        }
     };
+    check_pixel_budget(width, height)?;
 
     let dest = output_path(input, options, concrete)?;
     let same_path = paths_equal(input, &dest);
@@ -557,10 +786,11 @@ pub fn optimize_file_with(
     if !may_replace && dest.exists() {
         return Err(Error::TargetExists(dest));
     }
+    check_cancel(cancel)?;
     progress(0.18);
 
     let produced = produce_bytes(
-        &original, sniffed, concrete, options, width, height, progress,
+        &original, sniffed, concrete, options, width, height, cancel, budget, progress,
     )?;
     let plan = plan_write(
         original_size,
@@ -570,6 +800,7 @@ pub fn optimize_file_with(
         options.keep_original_if_bigger,
     );
     progress(0.9);
+    check_cancel(cancel)?;
 
     let identical = produced.action == OutcomeAction::Copied;
     let written = if identical && same_path {
@@ -580,19 +811,15 @@ pub fn optimize_file_with(
     };
     let new_size = match written {
         Some(bytes) => {
-            let meta = fs::metadata(input).ok();
-            let mtime = meta
-                .as_ref()
-                .filter(|_| options.preserve_timestamps)
-                .map(filetime::FileTime::from_last_modification_time);
-            let perms = meta.map(|meta| meta.permissions());
+            if same_path {
+                stamp.verify_unmodified(input)?;
+            }
+            check_cancel(cancel)?;
             atomic_write_mode(&dest, bytes, may_replace)?;
-            if let Some(mtime) = mtime {
-                let _ = filetime::set_file_mtime(&dest, mtime);
+            if options.preserve_timestamps {
+                let _ = filetime::set_file_mtime(&dest, stamp.mtime);
             }
-            if let Some(perms) = perms {
-                let _ = fs::set_permissions(&dest, perms);
-            }
+            let _ = fs::set_permissions(&dest, stamp.perms);
             bytes.len() as u64
         }
         None => original_size,
@@ -631,6 +858,7 @@ struct Produced {
     action: OutcomeAction,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn produce_bytes(
     original: &[u8],
     sniffed: ImageFormat,
@@ -638,6 +866,8 @@ fn produce_bytes(
     options: &OptimizeOptions,
     width: u32,
     height: u32,
+    cancel: Option<&AtomicBool>,
+    budget: Option<&MemoryBudget>,
     progress: &dyn Fn(f32),
 ) -> Result<Produced, Error> {
     let converting = sniffed != concrete;
@@ -656,6 +886,10 @@ fn produce_bytes(
     if !converting && !resizing && !explicit_lossy {
         return match sniffed {
             ImageFormat::Png => {
+                let est = u64::from(width)
+                    .saturating_mul(u64::from(height))
+                    .saturating_mul(4);
+                let _permit = budget.map(|b| b.acquire(est, cancel)).transpose()?;
                 progress(0.45);
                 let bytes = optimize_png_bytes(original, options)?;
                 progress(0.8);
@@ -669,23 +903,46 @@ fn produce_bytes(
             }
             ImageFormat::Jpeg if options.strip != StripMode::None => {
                 // A header that parses is not proof the scan data is intact.
-                image::load_from_memory(original)?;
+                validate_image_bounded(original, budget, cancel)?;
                 progress(0.6);
                 let bytes = strip_jpeg_metadata(original, options.strip)?;
                 progress(0.8);
+                let action = if bytes == original {
+                    OutcomeAction::Copied
+                } else {
+                    OutcomeAction::Optimized
+                };
                 Ok(Produced {
                     bytes,
                     width,
                     height,
                     transformed: false,
-                    action: OutcomeAction::Optimized,
+                    action,
+                })
+            }
+            ImageFormat::Webp if options.strip != StripMode::None => {
+                validate_image_bounded(original, budget, cancel)?;
+                progress(0.6);
+                let bytes = strip_webp_metadata(original)?;
+                progress(0.8);
+                let action = if bytes == original {
+                    OutcomeAction::Copied
+                } else {
+                    OutcomeAction::Optimized
+                };
+                Ok(Produced {
+                    bytes,
+                    width,
+                    height,
+                    transformed: false,
+                    action,
                 })
             }
             _ => {
                 // No lossless optimizer for this format, and the user did not
                 // ask for a lossy re-encode: copy rather than losing quality.
                 if sniffed != ImageFormat::Avif {
-                    image::load_from_memory(original)?;
+                    validate_image_bounded(original, budget, cancel)?;
                 }
                 progress(0.8);
                 Ok(Produced {
@@ -702,18 +959,22 @@ fn produce_bytes(
     if is_animated(original, sniffed) {
         return Err(Error::Animated);
     }
+    if sniffed == ImageFormat::Tiff && is_multipage_tiff(original) {
+        return Err(Error::MultiPageTiff);
+    }
     if sniffed == ImageFormat::Avif {
         // AVIF input is not decoded in this build (that needs libdav1d).
-        return Err(Error::Message(
-            current_locale()
-                .pick(
-                    "当前版本暂不支持解码 AVIF 原图进行缩放或转为其他格式（支持将其他格式导出为 AVIF）。不缩放时会原样复制。",
-                    "Decoding AVIF inputs for resizing or converting to another format is not supported (exporting other formats to AVIF is supported). Without a resize, the file is copied as-is.",
-                )
-                .into(),
-        ));
+        return Err(Error::AvifDecodeUnsupported);
     }
     check_pixel_budget(width, height)?;
+    check_cancel(cancel)?;
+
+    let (est_dst_w, est_dst_h) = resize_target.unwrap_or((width, height));
+    let est_bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_add(u64::from(est_dst_w).saturating_mul(u64::from(est_dst_h)))
+        .saturating_mul(4);
+    let _permit = budget.map(|b| b.acquire(est_bytes, cancel)).transpose()?;
 
     progress(0.32);
     let decoded = decode_oriented(original)?;
@@ -726,16 +987,11 @@ fn produce_bytes(
     let target = planned_resize(src_w, src_h, options);
     let (dst_w, dst_h) = target.unwrap_or((src_w, src_h));
     validate_output_size(dst_w, dst_h)?;
+    check_cancel(cancel)?;
 
     let high_bit_depth = concrete == ImageFormat::Png && image.color().bytes_per_pixel() > 4;
     let pixels = if high_bit_depth {
-        let raw: Vec<u8> = image
-            .into_rgba16()
-            .into_raw()
-            .into_iter()
-            .flat_map(u16::to_ne_bytes)
-            .collect();
-        Pixels::Rgba16(raw)
+        Pixels::Rgba16U16(image.into_rgba16().into_raw())
     } else {
         Pixels::Rgba8(image.into_rgba8().into_raw())
     };
@@ -745,8 +1001,9 @@ fn produce_bytes(
         progress(0.42);
         resize_pixels(pixels, src_w, src_h, dst_w, dst_h)?
     };
+    check_cancel(cancel)?;
     progress(0.55);
-    let bytes = encode_format(&pixels, dst_w, dst_h, concrete, options, icc)?;
+    let bytes = encode_format(pixels, dst_w, dst_h, concrete, options, icc)?;
     progress(0.8);
     let action = if converting {
         OutcomeAction::Converted
@@ -790,6 +1047,42 @@ fn check_pixel_budget(width: u32, height: u32) -> Result<(), Error> {
     Ok(())
 }
 
+fn decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_EDGE);
+    limits.max_image_height = Some(MAX_EDGE);
+    limits.max_alloc = Some(MAX_PIXELS * 8);
+    limits
+}
+
+/// Validate scan data with allocation and dimension bounds without keeping decoded pixels.
+fn validate_image_bounded(
+    bytes: &[u8],
+    budget: Option<&MemoryBudget>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), Error> {
+    check_cancel(cancel)?;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(decode_limits());
+    let decoder = match reader.into_decoder() {
+        Ok(d) => d,
+        Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
+        Err(err) => return Err(Error::Image(err)),
+    };
+    let (w, h) = decoder.dimensions();
+    check_pixel_budget(w, h)?;
+    let total_bytes = decoder.total_bytes();
+    if total_bytes > MAX_PIXELS * 8 {
+        return Err(Error::TooLarge);
+    }
+    let _permit = budget.map(|b| b.acquire(total_bytes, cancel)).transpose()?;
+    match DynamicImage::from_decoder(decoder) {
+        Ok(_) => Ok(()),
+        Err(image::ImageError::Limits(_)) => Err(Error::TooLarge),
+        Err(err) => Err(Error::Image(err)),
+    }
+}
+
 struct Decoded {
     image: DynamicImage,
     icc: Option<Vec<u8>>,
@@ -799,42 +1092,78 @@ struct Decoded {
 /// orientation so phone photos are not saved sideways.
 fn decode_oriented(bytes: &[u8]) -> Result<Decoded, Error> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_EDGE);
-    limits.max_image_height = Some(MAX_EDGE);
-    limits.max_alloc = Some(MAX_PIXELS * 8);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
+    reader.limits(decode_limits());
+    let mut decoder = match reader.into_decoder() {
+        Ok(d) => d,
+        Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
+        Err(err) => return Err(Error::Image(err)),
+    };
+    let (w, h) = decoder.dimensions();
+    check_pixel_budget(w, h)?;
+    if decoder.total_bytes() > MAX_PIXELS * 8 {
+        return Err(Error::TooLarge);
+    }
     let icc = decoder.icc_profile().ok().flatten();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
+    let mut image = match DynamicImage::from_decoder(decoder) {
+        Ok(img) => img,
+        Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
+        Err(err) => return Err(Error::Image(err)),
+    };
     image.apply_orientation(orientation);
     Ok(Decoded { image, icc })
 }
 
 enum Pixels {
     Rgba8(Vec<u8>),
-    /// Native-endian 16-bit RGBA samples, as `image` encoders expect.
-    Rgba16(Vec<u8>),
+    /// 16-bit RGBA samples directly from `ImageBuffer<Rgba<u16>, Vec<u16>>`.
+    Rgba16U16(Vec<u16>),
+    /// Native-endian 16-bit RGBA bytes produced by `fast_image_resize`.
+    Rgba16Bytes(Vec<u8>),
+}
+
+impl Pixels {
+    fn as_png_bytes(&self) -> (&[u8], ExtendedColorType) {
+        match self {
+            Self::Rgba8(data) => (data.as_slice(), ExtendedColorType::Rgba8),
+            Self::Rgba16U16(data) => (
+                EncodableLayout::as_bytes(data.as_slice()),
+                ExtendedColorType::Rgba16,
+            ),
+            Self::Rgba16Bytes(data) => (data.as_slice(), ExtendedColorType::Rgba16),
+        }
+    }
+
+    /// Move an 8-bit buffer with zero copying, or round 16-bit samples via `(v + 128) / 257`.
+    fn into_rgba8(self) -> Vec<u8> {
+        #[inline]
+        fn u16_to_u8_rounded(v: u16) -> u8 {
+            ((u32::from(v) + 128) / 257) as u8
+        }
+        match self {
+            Self::Rgba8(data) => data,
+            Self::Rgba16U16(data) => data.into_iter().map(u16_to_u8_rounded).collect(),
+            Self::Rgba16Bytes(mut data) => {
+                let count = data.len() / 2;
+                for i in 0..count {
+                    let v = u16::from_ne_bytes([data[i * 2], data[i * 2 + 1]]);
+                    data[i] = u16_to_u8_rounded(v);
+                }
+                data.truncate(count);
+                data
+            }
+        }
+    }
 }
 
 fn encode_format(
-    pixels: &Pixels,
+    pixels: Pixels,
     width: u32,
     height: u32,
     format: ImageFormat,
     options: &OptimizeOptions,
     icc: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, Error> {
-    let rgba8 = || match pixels {
-        Pixels::Rgba8(data) => data.clone(),
-        Pixels::Rgba16(data) => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| (u16::from_ne_bytes(*b) >> 8) as u8)
-            .collect(),
-    };
     match format {
         ImageFormat::Png => {
             let mut buf = Vec::new();
@@ -842,41 +1171,38 @@ fn encode_format(
             if let Some(icc) = icc {
                 let _ = encoder.set_icc_profile(icc);
             }
-            match pixels {
-                Pixels::Rgba8(data) => {
-                    encoder.write_image(data, width, height, ExtendedColorType::Rgba8)?
-                }
-                Pixels::Rgba16(data) => {
-                    encoder.write_image(data, width, height, ExtendedColorType::Rgba16)?
-                }
-            }
+            let (raw, color) = pixels.as_png_bytes();
+            encoder.write_image(raw, width, height, color)?;
+            drop(pixels);
             optimize_png_bytes(&buf, options)
         }
-        ImageFormat::Jpeg => encode_jpeg(&rgba8(), width, height, options.jpeg_quality, icc),
+        ImageFormat::Jpeg => {
+            let rgba = pixels.into_rgba8();
+            let rgb = flatten_on_white(&rgba);
+            drop(rgba);
+            encode_jpeg_rgb(&rgb, width, height, options.jpeg_quality, icc)
+        }
         ImageFormat::Webp => {
-            let bytes = encode_webp(&rgba8(), width, height, f32::from(options.webp_quality))?;
+            let rgba = pixels.into_rgba8();
+            let bytes = encode_webp(&rgba, width, height, f32::from(options.webp_quality))?;
+            drop(rgba);
             Ok(match icc {
                 Some(icc) => embed_webp_icc(&bytes, &icc, width, height).unwrap_or(bytes),
                 None => bytes,
             })
         }
-        ImageFormat::Avif => encode_avif(
-            &rgba8(),
-            width,
-            height,
-            options.avif_quality,
-            options.avif_threads,
-        ),
+        ImageFormat::Avif => {
+            let rgba = pixels.into_rgba8();
+            encode_avif(
+                &rgba,
+                width,
+                height,
+                options.avif_quality,
+                options.avif_threads,
+            )
+        }
         ImageFormat::Gif | ImageFormat::Bmp | ImageFormat::Tiff => {
-            let label = format.label();
-            Err(Error::Message(match current_locale() {
-                Locale::ZhCn => {
-                    format!("暂不支持重新编码为 {label} 格式，请在「输出格式」中选择 PNG、WebP、AVIF 或 JPEG。")
-                }
-                Locale::En => format!(
-                    "Re-encoding to {label} is not supported. Choose PNG, WebP, AVIF, or JPEG in Output Format."
-                ),
-            }))
+            Err(Error::ReencodeUnsupported(format))
         }
     }
 }
@@ -916,33 +1242,29 @@ pub fn legacy_avif_quality(level: u8) -> u8 {
     }
 }
 
-fn encode_jpeg(
-    rgba: &[u8],
+fn encode_jpeg_rgb(
+    rgb: &[u8],
     width: u32,
     height: u32,
     quality: u8,
     icc: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, Error> {
-    let rgb = flatten_on_white(rgba);
     let mut buf = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality.clamp(1, 100));
     if let Some(icc) = icc {
         let _ = encoder.set_icc_profile(icc);
     }
-    encoder.write_image(&rgb, width, height, ExtendedColorType::Rgb8)?;
+    encoder.write_image(rgb, width, height, ExtendedColorType::Rgb8)?;
     Ok(buf)
 }
 
 fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec<u8>, Error> {
-    if rgba.len() < (width as usize) * (height as usize) * 4 {
-        return Err(Error::Message(
-            current_locale()
-                .pick(
-                    "WebP 像素缓冲长度不正确",
-                    "Invalid WebP pixel buffer length",
-                )
-                .into(),
-        ));
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(Error::InvalidWebpBuffer)?;
+    if rgba.len() < expected {
+        return Err(Error::InvalidWebpBuffer);
     }
     let encoder = webp::Encoder::from_rgba(rgba, width, height);
     let memory = encoder.encode(quality.clamp(1.0, 100.0));
@@ -1025,29 +1347,130 @@ fn flatten_on_white(rgba: &[u8]) -> Vec<u8> {
     rgb
 }
 
+/// Losslessly strip `EXIF` and `XMP ` RIFF chunks from a WebP container while
+/// preserving `VP8 `, `VP8L`, `ALPH`, `ICCP`, `ANIM`, and `ANMF` chunks, clearing
+/// the EXIF (`0x08`) and XMP (`0x04`) flag bits on `VP8X` if present, and updating
+/// the top-level RIFF payload size.
+pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(Error::CorruptWebp);
+    }
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let container_end = 8usize.checked_add(riff_size).ok_or(Error::CorruptWebp)?;
+    if riff_size < 12 || container_end > bytes.len() {
+        return Err(Error::CorruptWebp);
+    }
+
+    let mut payload = Vec::with_capacity(riff_size.saturating_sub(4));
+    let mut changed = false;
+    let mut has_image_chunk = false;
+    let mut pos = 12usize;
+
+    let push_riff_chunk = |dst: &mut Vec<u8>, fourcc: &[u8; 4], data: &[u8]| {
+        dst.extend_from_slice(fourcc);
+        dst.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        dst.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            dst.push(0);
+        }
+    };
+
+    while pos < container_end {
+        let header_end = pos.checked_add(8).ok_or(Error::CorruptWebp)?;
+        if header_end > container_end {
+            return Err(Error::CorruptWebp);
+        }
+        let mut fourcc = [0u8; 4];
+        fourcc.copy_from_slice(&bytes[pos..pos + 4]);
+        let chunk_size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let data_end = header_end
+            .checked_add(chunk_size)
+            .ok_or(Error::CorruptWebp)?;
+        if data_end > container_end {
+            return Err(Error::CorruptWebp);
+        }
+        let data = &bytes[header_end..data_end];
+        pos = if chunk_size % 2 == 1 && data_end < container_end {
+            data_end + 1
+        } else {
+            data_end
+        };
+
+        match &fourcc {
+            b"EXIF" | b"XMP " => {
+                changed = true;
+            }
+            b"VP8X" => {
+                if data.len() < 10 {
+                    return Err(Error::CorruptWebp);
+                }
+                let cleaned_flags = data[0] & !(0x08 | 0x04);
+                if cleaned_flags != data[0] {
+                    let mut vp8x = data.to_vec();
+                    vp8x[0] = cleaned_flags;
+                    changed = true;
+                    push_riff_chunk(&mut payload, &fourcc, &vp8x);
+                } else {
+                    push_riff_chunk(&mut payload, &fourcc, data);
+                }
+            }
+            other => {
+                if matches!(other, b"VP8 " | b"VP8L" | b"ANMF") {
+                    has_image_chunk = true;
+                }
+                push_riff_chunk(&mut payload, &fourcc, data);
+            }
+        }
+    }
+
+    if !has_image_chunk {
+        return Err(Error::CorruptWebp);
+    }
+    if !changed {
+        return Ok(bytes.to_vec());
+    }
+
+    let new_riff_size = payload
+        .len()
+        .checked_add(4)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(Error::TooLarge)?;
+    let mut out = Vec::with_capacity(payload.len() + 12);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&new_riff_size.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
 /// Remove JPEG metadata segments without touching the compressed scan data.
 ///
-/// Kept: JFIF (APP0), Adobe (APP14, it changes how colors decode), and the
-/// ICC profile. EXIF is dropped, except that a minimal EXIF block carrying
-/// the orientation is written back so photos do not turn sideways.
+/// - `StripMode::Safe`: keeps `JFIF\0` (`APP0` 14-byte density/aspect header,
+///   stripping any embedded thumbnail), non-default EXIF orientation, `ICC_PROFILE\0`
+///   (`APP2`), and `Adobe` (`APP14`); drops EXIF/XMP/IPTC/COM and vendor tags.
+/// - `StripMode::All`: strips everything non-color (including `APP0`), keeping only
+///   non-default EXIF orientation, `ICC_PROFILE\0` (`APP2`), and `Adobe` (`APP14`).
+///
+/// Per the Exif specification, `minimal_exif_segment` (`APP1`) is emitted immediately
+/// after `SOI` (and after `JFIF` `APP0` when kept), strictly before `DQT`/`SOF`/`DHT`.
 pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Error> {
-    let corrupt = || {
-        Error::Message(
-            current_locale()
-                .pick("JPEG 文件结构损坏", "The JPEG file structure is corrupted")
-                .into(),
-        )
-    };
     if strip == StripMode::None {
         return Ok(bytes.to_vec());
     }
     if !bytes.starts_with(&[0xFF, 0xD8]) {
-        return Err(corrupt());
+        return Err(Error::CorruptJpeg);
     }
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&[0xFF, 0xD8]);
     let mut orientation: Option<u8> = None;
-    let mut kept: Vec<&[u8]> = Vec::new();
+    let mut jfif_segments: Vec<Cow<'_, [u8]>> = Vec::new();
+    let mut color_app_segments: Vec<&[u8]> = Vec::new();
+    let mut table_frame_segments: Vec<&[u8]> = Vec::new();
     let mut pos = 2;
     loop {
         // Fill bytes before a marker are allowed.
@@ -1055,52 +1478,81 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
             pos += 1;
         }
         let (Some(&0xFF), Some(&marker)) = (bytes.get(pos), bytes.get(pos + 1)) else {
-            return Err(corrupt());
+            return Err(Error::CorruptJpeg);
         };
         if marker == 0xDA || marker == 0xD9 {
-            // Start of scan (or an empty image): everything from here is image data.
-            let insert_exif = orientation.filter(|o| *o > 1).map(minimal_exif_segment);
-            for segment in kept {
+            // Start of scan (or an empty image): emit header segments in Exif-compliant
+            // order (`SOI` -> `JFIF APP0` -> `Exif APP1` -> `ICC/Adobe` -> `DQT/SOF/DHT`),
+            // followed by the untouched entropy-coded scan data.
+            for segment in jfif_segments {
+                out.extend_from_slice(&segment);
+            }
+            if let Some(exif) = orientation.filter(|o| *o > 1).map(minimal_exif_segment) {
+                out.extend_from_slice(&exif);
+            }
+            for segment in color_app_segments {
                 out.extend_from_slice(segment);
             }
-            if let Some(exif) = insert_exif {
-                out.extend(exif);
+            for segment in table_frame_segments {
+                out.extend_from_slice(segment);
             }
             out.extend_from_slice(&bytes[pos..]);
             return Ok(out);
         }
         if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            kept.push(&bytes[pos..pos + 2]);
+            table_frame_segments.push(&bytes[pos..pos + 2]);
             pos += 2;
             continue;
         }
         let len = bytes
             .get(pos + 2..pos + 4)
             .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
-            .ok_or_else(corrupt)?;
-        let end = pos + 2 + len;
+            .ok_or(Error::CorruptJpeg)?;
+        let end = pos
+            .checked_add(2)
+            .and_then(|p| p.checked_add(len))
+            .ok_or(Error::CorruptJpeg)?;
         if len < 2 || end > bytes.len() {
-            return Err(corrupt());
+            return Err(Error::CorruptJpeg);
         }
         let segment = &bytes[pos..end];
         let data = &bytes[pos + 4..end];
-        let keep = match marker {
-            0xE0 => data.starts_with(b"JFIF\0"),
+        match marker {
+            0xE0 => {
+                if strip == StripMode::Safe && data.starts_with(b"JFIF\0") && data.len() >= 14 {
+                    if data.len() == 14 && data[12] == 0 && data[13] == 0 {
+                        jfif_segments.push(Cow::Borrowed(segment));
+                    } else {
+                        // Keep the 14-byte JFIF density/aspect header, drop embedded thumbnail.
+                        let mut clean = Vec::with_capacity(18);
+                        clean.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+                        clean.extend_from_slice(&data[..12]);
+                        clean.extend_from_slice(&[0, 0]);
+                        jfif_segments.push(Cow::Owned(clean));
+                    }
+                }
+            }
             0xE1 => {
                 if let Some(tiff) = data.strip_prefix(b"Exif\0\0") {
                     if orientation.is_none() {
                         orientation = Orientation::from_exif_chunk(tiff).map(|o| o.to_exif());
                     }
                 }
-                false
             }
-            0xE2 => data.starts_with(b"ICC_PROFILE\0"),
-            0xEE => true,
-            0xE3..=0xED | 0xEF | 0xFE => false,
-            _ => true,
-        };
-        if keep {
-            kept.push(segment);
+            0xE2 => {
+                if data.starts_with(b"ICC_PROFILE\0") {
+                    color_app_segments.push(segment);
+                }
+            }
+            0xEE => {
+                if data.starts_with(b"Adobe") {
+                    color_app_segments.push(segment);
+                }
+            }
+            0xE3..=0xED | 0xEF | 0xFE => {}
+            _ => {
+                table_frame_segments.push(segment);
+            }
         }
         pos = end;
     }
@@ -1129,16 +1581,18 @@ fn minimal_exif_segment(orientation: u8) -> Vec<u8> {
 pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<u8>, Error> {
     let mut oxipng_opts = oxipng::Options::from_preset(options.compression_level.clamp(1, 6));
     oxipng_opts.optimize_alpha = options.optimize_alpha;
-    oxipng_opts.fix_errors = true;
+    oxipng_opts.fix_errors = false;
     // Always return the candidate bytes. `keep_original_if_bigger` decides later.
     oxipng_opts.force = true;
     oxipng_opts.strip = match options.strip {
         StripMode::None => oxipng::StripChunks::None,
         StripMode::Safe => oxipng::StripChunks::Safe,
-        // "All" still keeps the chunks that decide how colors are displayed.
-        // oxipng's `All` drops iCCP, which turns Display P3 PNGs gray.
+        // "All" still keeps chunks that control color rendering, pixel aspect/DPI,
+        // and APNG animation frames (`acTL`/`fcTL`/`fdAT`), so wide-gamut PNGs do not
+        // shift and animated PNGs are never flattened into static single-frame PNGs.
         StripMode::All => oxipng::StripChunks::Keep(oxipng::indexset! {
             *b"iCCP", *b"sRGB", *b"cICP", *b"gAMA", *b"cHRM",
+            *b"acTL", *b"fcTL", *b"fdAT", *b"pHYs",
         }),
     };
     oxipng_opts.interlace = Some(matches!(options.interlace, InterlaceMode::Adam7));
@@ -1155,14 +1609,7 @@ fn validate_output_size(width: u32, height: u32) -> Result<(), Error> {
         || height > MAX_EDGE
         || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
-        return Err(Error::Message(
-            current_locale()
-                .pick(
-                    "目标尺寸超出处理上限（单边最大 32,768 px，总像素上限 1 亿）",
-                    "Target dimensions exceed processing limits (max 32,768 px per edge, 100M pixels total)",
-                )
-                .into(),
-        ));
+        return Err(Error::OutputTooLarge);
     }
     Ok(())
 }
@@ -1174,28 +1621,24 @@ fn resize_pixels(
     target_w: u32,
     target_h: u32,
 ) -> Result<Pixels, Error> {
-    let locale = current_locale();
     type Wrap = fn(Vec<u8>) -> Pixels;
-    let (data, pixel_type, wrap): (Vec<u8>, PixelType, Wrap) = match src {
-        Pixels::Rgba8(data) => (data, PixelType::U8x4, Pixels::Rgba8),
-        Pixels::Rgba16(data) => (data, PixelType::U16x4, Pixels::Rgba16),
+    let (pixel_type, wrap): (PixelType, Wrap) = match &src {
+        Pixels::Rgba8(_) => (PixelType::U8x4, Pixels::Rgba8),
+        Pixels::Rgba16U16(_) | Pixels::Rgba16Bytes(_) => (PixelType::U16x4, Pixels::Rgba16Bytes),
     };
-    let src_image = Image::from_vec_u8(width, height, data, pixel_type).map_err(|err| {
-        Error::Message(match locale {
-            Locale::ZhCn => format!("无法读取像素: {err:?}"),
-            Locale::En => format!("Failed to read pixels: {err:?}"),
-        })
-    })?;
+    let raw_bytes: &[u8] = match &src {
+        Pixels::Rgba8(data) => data.as_slice(),
+        Pixels::Rgba16U16(data) => EncodableLayout::as_bytes(data.as_slice()),
+        Pixels::Rgba16Bytes(data) => data.as_slice(),
+    };
+    let src_image = ImageRef::new(width, height, raw_bytes, pixel_type)
+        .map_err(|err| Error::Resize(format!("{err:?}")))?;
     let mut dst_image = Image::new(target_w, target_h, pixel_type);
     let mut resizer = Resizer::new();
     resizer
         .resize(&src_image, &mut dst_image, None)
-        .map_err(|err| {
-            Error::Message(match locale {
-                Locale::ZhCn => format!("缩放失败: {err:?}"),
-                Locale::En => format!("Resize failed: {err:?}"),
-            })
-        })?;
+        .map_err(|err| Error::Resize(format!("{err:?}")))?;
+    drop(src);
     Ok(wrap(dst_image.into_vec()))
 }
 
@@ -1468,5 +1911,65 @@ mod tests {
         assert!(outcome.output.exists());
         assert!(fs::read(&input).unwrap().starts_with(b"\x89PNG"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pixels_zero_copy_rgba8_and_rounded_rgba16_conversion() {
+        let buf = vec![10u8, 20, 30, 255];
+        let ptr = buf.as_ptr();
+        let moved = Pixels::Rgba8(buf).into_rgba8();
+        assert_eq!(moved.as_ptr(), ptr, "Rgba8 must move without reallocating");
+
+        let samples = vec![0u16, 255, 257, 32_896, 65_535];
+        assert_eq!(
+            Pixels::Rgba16U16(samples.clone()).into_rgba8(),
+            vec![0, 1, 1, 128, 255]
+        );
+        let ne_bytes: Vec<u8> = samples.into_iter().flat_map(u16::to_ne_bytes).collect();
+        assert_eq!(
+            Pixels::Rgba16Bytes(ne_bytes).into_rgba8(),
+            vec![0, 1, 1, 128, 255]
+        );
+    }
+
+    #[test]
+    fn memory_budget_caps_concurrency_and_never_deadlocks_oversized_item() {
+        use std::sync::atomic::AtomicUsize;
+
+        let budget = Arc::new(MemoryBudget::new(100));
+        // A single item larger than the total cap must still proceed when *used == 0.
+        let huge = budget.acquire(250, None).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let budget_waiter = budget.clone();
+        let cancel_waiter = cancel.clone();
+        let waiter =
+            std::thread::spawn(move || budget_waiter.acquire(10, Some(&cancel_waiter)).map(drop));
+        std::thread::sleep(Duration::from_millis(20));
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(waiter.join().unwrap(), Err(Error::Cancelled)));
+        drop(huge);
+
+        // Concurrent permits stay bounded by `cap`.
+        let budget = Arc::new(MemoryBudget::new(120));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let budget = budget.clone();
+                let active = active.clone();
+                let peak = peak.clone();
+                std::thread::spawn(move || {
+                    let _permit = budget.acquire(60, None).unwrap();
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(25));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(peak.load(Ordering::SeqCst) <= 2);
     }
 }
