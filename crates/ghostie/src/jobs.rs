@@ -1,12 +1,60 @@
 //! Background event bridge. No UI types cross the worker boundary.
-use std::path::PathBuf;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
 };
 
-use ghostie_core::{run_batch, BatchItem, JobEvent, OptimizeOptions};
+use ghostie_core::{
+    run_batch, BatchItem, ImageFormat, JobEvent, OptimizeOptions, MAX_EDGE, MAX_PIXELS,
+};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+pub const MAX_CLIPBOARD_BYTES: u64 = 48 * 1024 * 1024;
+const THUMB_MAX_FILE_BYTES: u64 = 80 * 1024 * 1024;
+const THUMB_MAX_PIXELS: u64 = 40_000_000;
+
+#[derive(Debug, Clone)]
+pub struct HeaderProbe {
+    pub file_size: u64,
+    pub dimensions: Option<(u32, u32)>,
+    pub format: Option<ImageFormat>,
+}
+
+/// Fast Phase-1 header probe without decoding pixel data or generating a thumbnail.
+pub fn probe_header(path: &Path) -> HeaderProbe {
+    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut header = [0u8; 64];
+    let format = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut file| file.read(&mut header).ok())
+        .and_then(|len| ghostie_core::sniff_format(&header[..len], path))
+        .or_else(|| ImageFormat::from_path(path));
+    let dimensions = image::image_dimensions(path).ok();
+    HeaderProbe {
+        file_size,
+        dimensions,
+        format,
+    }
+}
+
+pub fn should_generate_thumbnail(probe: &HeaderProbe) -> bool {
+    probe.file_size > 0
+        && probe.file_size <= THUMB_MAX_FILE_BYTES
+        && probe
+            .dimensions
+            .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= THUMB_MAX_PIXELS)
+}
+
+pub fn generate_thumbnail_url(path: &Path, id: u64, cache_dir: &Path) -> Option<String> {
+    let png = ghostie_core::thumbnail_png(path, 72).ok()?;
+    let thumb_path = cache_dir.join(format!("{id}.png"));
+    std::fs::write(&thumb_path, png).ok()?;
+    url::Url::from_file_path(thumb_path)
+        .ok()
+        .map(|u| u.to_string())
+}
 
 /// Dropping the engine-side receiver ends the relay and requests cancellation.
 /// Encoding already in progress may still finish; no worker is joined on the UI.
@@ -124,7 +172,8 @@ fn resolve_macos_file_reference_url(value: &str) -> Option<PathBuf> {
     (!buf.is_empty()).then(|| PathBuf::from(OsString::from_vec(buf)))
 }
 
-/// Decode only local clipboard data and write a new source with no clobbering.
+/// Decode only local clipboard data with strict dimension/memory limits and
+/// write a new source with no clobbering.
 pub fn save_clipboard(
     uri: &str,
     options: &OptimizeOptions,
@@ -137,19 +186,37 @@ pub fn save_clipboard(
             if !header.starts_with("image/") || !header.ends_with(";base64") {
                 return Err("Unsupported clipboard image encoding".into());
             }
+            if (data.len() as u64) > (MAX_CLIPBOARD_BYTES * 4 / 3) + 16 {
+                return Err("Clipboard image exceeds 48 MB".into());
+            }
             base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .map_err(|e| e.to_string())?
         } else {
             let path = file_url(uri).ok_or("Clipboard image is not a local image")?;
+            let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+            if meta.len() > MAX_CLIPBOARD_BYTES {
+                return Err("Clipboard image exceeds 48 MB".into());
+            }
             std::fs::read(path).map_err(|e| e.to_string())?
         };
-    if bytes.len() > 48 * 1024 * 1024 {
+    if bytes.len() as u64 > MAX_CLIPBOARD_BYTES {
         return Err("Clipboard image exceeds 48 MB".into());
     }
-    let decoded = image::load_from_memory(&bytes)
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
+    let mut reader = image::ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_EDGE);
+    limits.max_image_height = Some(MAX_EDGE);
+    limits.max_alloc = Some(MAX_PIXELS * 8);
+    reader.limits(limits);
+
+    let dynamic = reader.decode().map_err(|e| e.to_string())?;
+    if u64::from(dynamic.width()) * u64::from(dynamic.height()) > MAX_PIXELS {
+        return Err("Clipboard image dimensions exceed safety limit".into());
+    }
+    let decoded = dynamic.to_rgba8();
     let png = ghostie_core::encode_png_rgba(decoded.width(), decoded.height(), decoded.as_raw())
         .map_err(|e| e.to_string())?;
     let dir = ghostie_core::paste_directory(options);
@@ -294,5 +361,39 @@ mod tests {
             Some(JobEvent::Cancelled { id: 9 })
         ));
         assert!(events.blocking_recv().is_none());
+    }
+
+    #[test]
+    fn save_clipboard_enforces_dimension_limits() {
+        use base64::Engine as _;
+        // Minimal 54-byte uncompressed 32-bpp BMP header claiming width = MAX_EDGE + 1 (32769 x 1)
+        let width = MAX_EDGE + 1;
+        let height = 1u32;
+        let mut bmp = Vec::with_capacity(58);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&58u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(width as i32).to_le_bytes());
+        bmp.extend_from_slice(&(height as i32).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 28]);
+        let uri = format!(
+            "data:image/bmp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bmp)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let options = OptimizeOptions {
+            save_mode: ghostie_core::SaveMode::Custom,
+            custom_directory: dir.path().to_string_lossy().into_owned(),
+            ..OptimizeOptions::default()
+        };
+        let err = save_clipboard(&uri, &options, 1, 1).unwrap_err();
+        assert!(
+            err.to_ascii_lowercase().contains("limit"),
+            "expected dimension limit error, got: {err}"
+        );
     }
 }

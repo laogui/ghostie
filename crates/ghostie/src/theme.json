@@ -8,7 +8,10 @@
       "popover": "#222624",
       "popover-foreground": "#E7EBE6",
       "primary": "#2DBA7B",
-      "primary-foreground": "#ffffff",
+      "primary-foreground": "#161918",
+      "primary-hover": "#36CC89",
+      "primary-disabled": "#28302C",
+      "primary-disabled-foreground": "#B4BDB3",
       "secondary": "#2C312E",
       "secondary-foreground": "#E7EBE6",
       "muted": "#3A413C",
@@ -19,7 +22,11 @@
       "accent-foreground": "#2DBA7B",
       "ring": "#2DBA7B",
       "destructive": "#F07178",
-      "warning": "#E09A4A"
+      "warning": "#E09A4A",
+      "drop-background": "#1C2420",
+      "drop-border": "#3C4A42",
+      "row-line": "#2A2F2C",
+      "switch-thumb": "#E7EBE6"
     },
     "light": {
       "background": "#F4F5F2",
@@ -29,7 +36,10 @@
       "popover": "#FFFFFF",
       "popover-foreground": "#1C1F1C",
       "primary": "#1F7A4D",
-      "primary-foreground": "#ffffff",
+      "primary-foreground": "#FFFFFF",
+      "primary-hover": "#18633E",
+      "primary-disabled": "#E2E7E3",
+      "primary-disabled-foreground": "#5C665C",
       "secondary": "#ECEEEA",
       "secondary-foreground": "#1C1F1C",
       "muted": "#D7DDD6",
@@ -40,7 +50,11 @@
       "accent-foreground": "#1F7A4D",
       "ring": "#1F7A4D",
       "destructive": "#C4473A",
-      "warning": "#C4552A"
+      "warning": "#C4552A",
+      "drop-background": "#F3F8F5",
+      "drop-border": "#C5D5CC",
+      "row-line": "#EEF0EC",
+      "switch-thumb": "#FFFFFF"
     }
   }
 }

@@ -5,16 +5,15 @@ use ghostie_core::{
 };
 
 pub struct UiStrings {
-    pub window_title: &'static str,
-    pub subfolder_placeholder: &'static str,
-    pub directory_placeholder: &'static str,
     pub preset_name_placeholder: &'static str,
+    pub default_new_preset_name: &'static str,
     pub no_supported_images: &'static str,
     pub already_in_list: &'static str,
+    pub permission_denied_import: &'static str,
     pub clipboard_empty: &'static str,
-    pub prompt_pick_files: &'static str,
-    pub prompt_pick_dir: &'static str,
+    pub clipboard_image_too_large: &'static str,
     pub select_output_dir_first: &'static str,
+    pub settings_writer_closed: &'static str,
     pub stopping_banner: &'static str,
     pub worker_interrupted: &'static str,
     pub stop: &'static str,
@@ -53,6 +52,7 @@ pub struct UiStrings {
     pub about_footer: &'static str,
     pub drop_title: &'static str,
     pub add_files: &'static str,
+    pub add_folder: &'static str,
     pub paste: &'static str,
     pub clear: &'static str,
     pub remove_file_tooltip: &'static str,
@@ -75,21 +75,25 @@ pub struct UiStrings {
     pub edit_preset_tooltip: &'static str,
     pub reset_preset_action: &'static str,
     pub delete_preset_action: &'static str,
-    pub new_preset_tooltip: &'static str,
+    pub delete_preset_confirm_body: &'static str,
+    pub delete_preset_confirm_accept: &'static str,
     pub autosave_hint: &'static str,
     pub compression_level_title: &'static str,
     pub compression_level_subtitle: &'static str,
     pub compression_level_help: &'static str,
+    pub png_only_badge: &'static str,
     pub level_fast: &'static str,
     pub level_smallest: &'static str,
     pub save_into_title: &'static str,
     pub save_into_help: &'static str,
     pub saves_new_file: &'static str,
     pub overwrites_original: &'static str,
+    pub overwrites_same_format: &'static str,
     pub overwrite_confirm_title: &'static str,
     pub overwrite_confirm_body: &'static str,
     pub overwrite_confirm_accept: &'static str,
-    pub overwrite_confirm_cancel: &'static str,
+    pub cancel: &'static str,
+    pub overwrite_cancelled_notice: &'static str,
     pub save_original_mode: &'static str,
     pub save_custom_mode: &'static str,
     pub browse_dir: &'static str,
@@ -97,6 +101,12 @@ pub struct UiStrings {
     pub subfolder_help: &'static str,
     pub add_suffix: &'static str,
     pub suffix_help: &'static str,
+    pub field_directory: &'static str,
+    pub field_subfolder: &'static str,
+    pub field_suffix: &'static str,
+    pub field_width: &'static str,
+    pub field_height: &'static str,
+    pub invalid_dimension: &'static str,
     pub output_format_title: &'static str,
     pub output_format_help: &'static str,
     pub resize_title: &'static str,
@@ -120,7 +130,6 @@ pub struct UiStrings {
     pub keep_bigger_help: &'static str,
     pub threads_title: &'static str,
     pub threads_help: &'static str,
-    pub scanning_folders: &'static str,
     pub status_copied: &'static str,
     pub status_not_smaller_untouched: &'static str,
     pub status_not_smaller_copied: &'static str,
@@ -133,24 +142,20 @@ pub struct UiStrings {
     pub shrink_only_help: &'static str,
     pub replace_existing_title: &'static str,
     pub replace_existing_help: &'static str,
-    pub overwrite_start_body: &'static str,
-    pub overwrite_start_accept: &'static str,
-    pub overwrite_start_cancel: &'static str,
 }
 
 const ZH_CN: UiStrings = UiStrings {
-    window_title: "幽灵压图",
-    subfolder_placeholder: "子文件夹名称",
-    directory_placeholder: "选择输出目录",
     preset_name_placeholder: "输入预设名称",
-    no_supported_images: "未找到支持的图片文件（支持 PNG、JPEG、WebP、AVIF、GIF、BMP、TIFF）",
-    already_in_list: "所选图片已在列表中",
+    default_new_preset_name: "新预设",
+    no_supported_images: "没有找到支持的图片",
+    already_in_list: "这些图片已在列表中",
+    permission_denied_import: "没有权限读取所选文件或文件夹",
     clipboard_empty: "剪贴板中未找到图片或有效文件路径",
-    prompt_pick_files: "选择图片或文件夹",
-    prompt_pick_dir: "选择输出目录",
-    select_output_dir_first: "请先指定输出文件夹",
+    clipboard_image_too_large: "未能读取剪贴板图片（可能超出 48 MB 限制）",
+    select_output_dir_first: "请先选择输出目录",
+    settings_writer_closed: "设置保存任务已关闭",
     stopping_banner: "正在停止… 当前处理中的图片完成后将立即中止",
-    worker_interrupted: "处理任务意外中断，请重试",
+    worker_interrupted: "任务意外中断，请重试",
     stop: "停止",
     recompress: "重新处理",
     start_compress: "开始压缩",
@@ -187,6 +192,7 @@ const ZH_CN: UiStrings = UiStrings {
     about_footer: "幽灵压图 (Ghostie) · 本地图片压缩与优化工具",
     drop_title: "拖入图片或文件夹",
     add_files: "添加文件",
+    add_folder: "添加文件夹",
     paste: "粘贴",
     clear: "清空列表",
     remove_file_tooltip: "从列表中移除",
@@ -209,21 +215,25 @@ const ZH_CN: UiStrings = UiStrings {
     edit_preset_tooltip: "重命名…",
     reset_preset_action: "恢复默认参数",
     delete_preset_action: "删除预设…",
-    new_preset_tooltip: "将当前参数另存为新预设",
+    delete_preset_confirm_body: "预设中的参数会一并删除，此操作无法撤销。",
+    delete_preset_confirm_accept: "删除",
     autosave_hint: "更改会自动保存到此预设",
     compression_level_title: "PNG 优化等级",
     compression_level_subtitle: "无损",
     compression_level_help: "仅对 PNG 输出生效（对应 oxipng 等级 1–6）。等级越高，尝试的扫描线滤波器与 DEFLATE 无损压缩组合越多，文件通常更小但耗时更长，像素画质完全不变。日常推荐等级 2–4。",
+    png_only_badge: "仅 PNG",
     level_fast: "速度优先",
     level_smallest: "压缩率优先",
     save_into_title: "保存到",
     save_into_help: "设置输出文件的保存目录。若选择「原文件所在目录」且未启用子文件夹、文件名后缀或格式转换，输出文件将直接覆盖原文件。",
     saves_new_file: "另存为新文件，保留原图",
     overwrites_original: "将直接覆盖原文件",
-    overwrite_confirm_title: "确认覆盖原文件？",
-    overwrite_confirm_body: "未启用子文件夹或文件名后缀时，优化结果将直接覆盖原文件，此操作不可恢复。",
-    overwrite_confirm_accept: "确认覆盖",
-    overwrite_confirm_cancel: "保留 -min 后缀",
+    overwrites_same_format: "同格式原文件将被覆盖",
+    overwrite_confirm_title: "覆盖原图？",
+    overwrite_confirm_body: "此设置可能替换源文件。此操作无法撤销，每次开始前都会再次确认。",
+    overwrite_confirm_accept: "覆盖",
+    cancel: "取消",
+    overwrite_cancelled_notice: "已取消覆盖；恢复安全后缀",
     save_original_mode: "原文件所在文件夹",
     save_custom_mode: "自定义文件夹",
     browse_dir: "选择…",
@@ -231,6 +241,12 @@ const ZH_CN: UiStrings = UiStrings {
     subfolder_help: "在输出目录下自动创建子文件夹存放处理结果，便于与原文件分开管理。",
     add_suffix: "添加文件名后缀",
     suffix_help: "在原文件名末尾追加后缀（如 photo-min.png），保存在原目录时也不会覆盖原文件。",
+    field_directory: "输出目录",
+    field_subfolder: "子文件夹名称",
+    field_suffix: "文件名后缀",
+    field_width: "宽度（像素）",
+    field_height: "高度（像素）",
+    invalid_dimension: "请输入 0–999999 的整数",
     output_format_title: "输出格式",
     output_format_help: "「保持原格式」不转换文件类型（PNG 执行无损优化；JPEG 在开启移除元数据时无损清理附加信息；WebP 与 AVIF 原样复制）。显式选择 JPEG 或 WebP 时，即使源文件已是该格式，也会按对应画质重新编码。AVIF 原图暂不能解码，不缩放时原样复制。转为 JPEG 不支持透明通道，透明区域将合成为白底。转为 AVIF 时暂不保留 ICC 色彩配置。",
     resize_title: "调整尺寸",
@@ -254,7 +270,6 @@ const ZH_CN: UiStrings = UiStrings {
     keep_bigger_help: "对不缩放、不转换格式的优化生效，包括显式选择同格式后的重新编码。若结果未能小于原文件，覆盖模式下保持原文件不动，另存模式下原样复制（建议开启）。",
     threads_title: "并行线程",
     threads_help: "设置批处理与 PNG 多线程压缩使用的 CPU 工作线程数。「自动」将调用全部逻辑核心以获得最快速度；若希望后台处理时降低系统占用，可调低线程数。",
-    scanning_folders: "正在扫描文件夹…",
     status_copied: "保持原格式时该格式不重新编码，已原样复制",
     status_not_smaller_untouched: "已是最优体积，原文件未修改",
     status_not_smaller_copied: "已是最优体积，已原样另存",
@@ -267,24 +282,20 @@ const ZH_CN: UiStrings = UiStrings {
     shrink_only_help: "启用尺寸调整时，若原图尺寸已小于目标尺寸则保持原始分辨率，避免小图被插值放大导致模糊。",
     replace_existing_title: "覆盖已有的输出文件",
     replace_existing_help: "输出路径下若已存在其他同名文件，开启后将直接覆盖；关闭时自动跳过并提示冲突，防止误覆盖已有文件。",
-    overwrite_start_body: "本次批处理将直接覆盖原文件且不可恢复，确定继续吗？",
-    overwrite_start_accept: "覆盖并开始",
-    overwrite_start_cancel: "取消",
 };
 
 const EN: UiStrings = UiStrings {
-    window_title: "Ghostie",
-    subfolder_placeholder: "Subfolder name",
-    directory_placeholder: "Choose output folder",
     preset_name_placeholder: "Preset name",
-    no_supported_images: "No supported images found (PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF)",
-    already_in_list: "Selected images are already in the queue",
+    default_new_preset_name: "New preset",
+    no_supported_images: "No supported images found",
+    already_in_list: "These images are already in the list",
+    permission_denied_import: "Permission denied while reading the selected files or folders",
     clipboard_empty: "No image or valid file path found in clipboard",
-    prompt_pick_files: "Select Images or Folders",
-    prompt_pick_dir: "Select Output Folder",
-    select_output_dir_first: "Please choose an output folder first",
+    clipboard_image_too_large: "Could not read clipboard image (it may exceed the 48 MB limit)",
+    select_output_dir_first: "Choose an output folder first",
+    settings_writer_closed: "Settings writer closed",
     stopping_banner: "Stopping… Waiting for in-progress images to finish",
-    worker_interrupted: "Processing was interrupted. Please try again",
+    worker_interrupted: "Task interrupted. Please retry.",
     stop: "Stop",
     recompress: "Reprocess",
     start_compress: "Compress",
@@ -321,6 +332,7 @@ const EN: UiStrings = UiStrings {
     about_footer: "Ghostie · Local Image Compression & Optimization",
     drop_title: "Drop images or folders here",
     add_files: "Add Files",
+    add_folder: "Add Folder",
     paste: "Paste",
     clear: "Clear List",
     remove_file_tooltip: "Remove from list",
@@ -343,21 +355,25 @@ const EN: UiStrings = UiStrings {
     edit_preset_tooltip: "Rename…",
     reset_preset_action: "Restore defaults",
     delete_preset_action: "Delete preset…",
-    new_preset_tooltip: "Save current settings as a new preset",
+    delete_preset_confirm_body: "Its settings are removed too. This can't be undone.",
+    delete_preset_confirm_accept: "Delete",
     autosave_hint: "Changes save to this preset automatically",
     compression_level_title: "PNG optimization level",
     compression_level_subtitle: "Lossless",
     compression_level_help: "PNG output only (oxipng levels 1–6). Higher levels evaluate more scanline filters and lossless DEFLATE trials for smaller files at the cost of speed, with zero pixel quality loss. Levels 2–4 are recommended for daily use.",
+    png_only_badge: "PNG only",
     level_fast: "Faster",
     level_smallest: "Smaller",
     save_into_title: "Save to",
     save_into_help: "Choose where processed files are written. Selecting \"Source Folder\" without a subfolder, filename suffix, or format conversion will overwrite original files in place.",
     saves_new_file: "Saves a new file, keeps originals",
     overwrites_original: "Overwrites original files",
-    overwrite_confirm_title: "Overwrite original files?",
-    overwrite_confirm_body: "Without a subfolder or filename suffix, processed images will overwrite your original files in place. This cannot be undone.",
-    overwrite_confirm_accept: "Allow Overwrite",
-    overwrite_confirm_cancel: "Keep -min Suffix",
+    overwrites_same_format: "Overwrites same-format originals",
+    overwrite_confirm_title: "Replace originals?",
+    overwrite_confirm_body: "These settings may replace source files. This cannot be undone. Each batch requires confirmation.",
+    overwrite_confirm_accept: "Replace",
+    cancel: "Cancel",
+    overwrite_cancelled_notice: "Replacement cancelled; safe suffix restored",
     save_original_mode: "Source folder",
     save_custom_mode: "Custom folder",
     browse_dir: "Choose…",
@@ -365,6 +381,12 @@ const EN: UiStrings = UiStrings {
     subfolder_help: "Automatically creates a subfolder inside the output directory to keep processed files separate from your originals.",
     add_suffix: "Add filename suffix",
     suffix_help: "Appends a suffix to the filename stem (e.g. photo-min.png) so files saved in the source folder do not overwrite originals.",
+    field_directory: "Output folder",
+    field_subfolder: "Subfolder name",
+    field_suffix: "Filename suffix",
+    field_width: "Width in pixels",
+    field_height: "Height in pixels",
+    invalid_dimension: "Enter a whole number from 0 to 999999",
     output_format_title: "Output format",
     output_format_help: "\"Keep Original\" preserves each file's format (lossless optimization for PNG; lossless metadata stripping for JPEG when enabled; WebP and AVIF are copied as-is). Choosing JPEG or WebP re-encodes at that format's quality even when the source is already that format. AVIF inputs cannot be decoded yet, so they are copied as-is unless resized. Converting to JPEG flattens transparency onto white. Converting to AVIF does not keep the ICC profile yet.",
     resize_title: "Resize",
@@ -388,7 +410,6 @@ const EN: UiStrings = UiStrings {
     keep_bigger_help: "Applies when optimizing without resizing or changing format, including a same-format re-encode. If the result is not smaller, in-place files are left untouched and saved copies retain the original bytes (recommended).",
     threads_title: "Worker threads",
     threads_help: "Number of CPU worker threads used for batch processing and parallel PNG optimization. \"Auto\" uses all logical cores for maximum speed; pick a lower count to reduce background CPU usage.",
-    scanning_folders: "Scanning folders…",
     status_copied: "Kept original format · Copied as-is",
     status_not_smaller_untouched: "Already optimal · Original untouched",
     status_not_smaller_copied: "Already optimal · Original copied as-is",
@@ -401,9 +422,6 @@ const EN: UiStrings = UiStrings {
     shrink_only_help: "When resizing, images smaller than the target dimensions retain their original resolution instead of being upscaled and blurred.",
     replace_existing_title: "Replace existing output files",
     replace_existing_help: "Overwrite an existing file at the destination path (other than the source itself). When off, conflicting files are skipped with a warning to prevent accidental data loss.",
-    overwrite_start_body: "This batch will overwrite your original files in place and cannot be undone. Continue?",
-    overwrite_start_accept: "Overwrite & Start",
-    overwrite_start_cancel: "Cancel",
 };
 
 pub fn tr(locale: Locale) -> &'static UiStrings {
@@ -413,10 +431,17 @@ pub fn tr(locale: Locale) -> &'static UiStrings {
     }
 }
 
-pub fn new_preset_name(locale: Locale, count: usize) -> String {
+pub fn save_settings_failed(locale: Locale, err: &impl std::fmt::Display) -> String {
     match locale {
-        Locale::ZhCn => format!("自定义预设 {count}"),
-        Locale::En => format!("Custom Preset {count}"),
+        Locale::ZhCn => format!("设置保存失败: {err}"),
+        Locale::En => format!("Could not save settings: {err}"),
+    }
+}
+
+pub fn delete_preset_confirm_title(locale: Locale, name: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("删除“{name}”？"),
+        Locale::En => format!("Delete “{name}”?"),
     }
 }
 
@@ -424,20 +449,6 @@ pub fn clipboard_read_failed(locale: Locale, err: &impl std::fmt::Display) -> St
     match locale {
         Locale::ZhCn => format!("读取剪贴板失败（{err}）"),
         Locale::En => format!("Failed to read clipboard ({err})"),
-    }
-}
-
-pub fn file_picker_failed(locale: Locale, err: &impl std::fmt::Display) -> String {
-    match locale {
-        Locale::ZhCn => format!("无法打开文件选择框（{err}）"),
-        Locale::En => format!("Failed to open file picker ({err})"),
-    }
-}
-
-pub fn dir_picker_failed(locale: Locale, err: &impl std::fmt::Display) -> String {
-    match locale {
-        Locale::ZhCn => format!("无法打开目录选择框（{err}）"),
-        Locale::En => format!("Failed to open folder picker ({err})"),
     }
 }
 
@@ -509,10 +520,18 @@ pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, 
             let overwrites = options.overwrites_originals();
             let text = match (subfolder, has_suffix, locale) {
                 (None, false, Locale::ZhCn) => {
-                    format!("直接覆盖原文件{format_note}")
+                    if options.output_format == OutputFormat::Original {
+                        "直接覆盖原文件".into()
+                    } else {
+                        format!("{}{format_note}", tr(locale).overwrites_same_format)
+                    }
                 }
                 (None, false, Locale::En) => {
-                    format!("Overwrites original files{format_note}")
+                    if options.output_format == OutputFormat::Original {
+                        "Overwrites original files".into()
+                    } else {
+                        format!("{}{format_note}", tr(locale).overwrites_same_format)
+                    }
                 }
                 (None, true, Locale::ZhCn) => {
                     format!("原文件同目录，追加后缀 {suffix}{format_note}")

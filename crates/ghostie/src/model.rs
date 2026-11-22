@@ -1,9 +1,11 @@
 //! UI-independent application state and output/preset rules.
+use crate::i18n;
 use ghostie_core::{
     AppConfig, BatchItem, JobEvent, Locale, OptimizeOptions, OptimizeOutcome, OutputFormat, Preset,
-    SaveMode, DEFAULT_PRESET_ID,
+    DEFAULT_PRESET_ID,
 };
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
     time::Instant,
@@ -18,6 +20,7 @@ pub enum Status {
     Failed(String),
     Cancelled,
 }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: u64,
@@ -29,16 +32,27 @@ pub struct Row {
     pub thumbnail: Option<String>,
     pub previous_output: Option<PathBuf>,
 }
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
     Compression,
     General,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverwriteRisk {
+    None,
+    SameFormat,
+    All,
+}
+
 #[derive(Clone)]
 pub struct Model {
     pub config: AppConfig,
     pub rows: Vec<Row>,
+    row_index: HashMap<u64, usize>,
+    batch_ids: HashSet<u64>,
     pub next_id: u64,
     pub importing: usize,
     pub running: bool,
@@ -57,12 +71,15 @@ pub struct Model {
     pub revision: u64,
     pub saved_revision: u64,
 }
+
 impl Model {
     pub fn new(mut config: AppConfig) -> Self {
         config.normalize();
         Self {
             config,
             rows: vec![],
+            row_index: HashMap::new(),
+            batch_ids: HashSet::new(),
             next_id: 1,
             importing: 0,
             running: false,
@@ -82,15 +99,57 @@ impl Model {
             saved_revision: 0,
         }
     }
+
     pub fn locale(&self) -> Locale {
         self.config.language.resolve()
     }
-    pub fn label(&self, zh: &str, en: &str) -> String {
-        self.locale().pick(zh, en).to_owned()
-    }
+
     pub fn options(&self) -> &OptimizeOptions {
         &self.config.active().options
     }
+
+    pub fn row(&self, id: u64) -> Option<&Row> {
+        if let Some(&idx) = self.row_index.get(&id) {
+            if let Some(row) = self.rows.get(idx) {
+                if row.id == id {
+                    return Some(row);
+                }
+            }
+        }
+        self.rows.iter().find(|r| r.id == id)
+    }
+
+    pub fn row_mut(&mut self, id: u64) -> Option<&mut Row> {
+        if let Some(&idx) = self.row_index.get(&id) {
+            if self.rows.get(idx).is_some_and(|r| r.id == id) {
+                return self.rows.get_mut(idx);
+            }
+        }
+        self.rows.iter_mut().find(|r| r.id == id)
+    }
+
+    pub fn remove_row(&mut self, id: u64) -> Option<Row> {
+        let idx = self
+            .row_index
+            .get(&id)
+            .copied()
+            .filter(|&i| self.rows.get(i).is_some_and(|r| r.id == id))
+            .or_else(|| self.rows.iter().position(|r| r.id == id))?;
+        let removed = self.rows.remove(idx);
+        self.row_index.remove(&id);
+        for (offset, row) in self.rows[idx..].iter().enumerate() {
+            self.row_index.insert(row.id, idx + offset);
+        }
+        self.batch_ids.remove(&id);
+        Some(removed)
+    }
+
+    pub fn clear_rows(&mut self) {
+        self.rows.clear();
+        self.row_index.clear();
+        self.batch_ids.clear();
+    }
+
     pub fn all_finished(&self) -> bool {
         !self.rows.is_empty()
             && !self.running
@@ -99,21 +158,98 @@ impl Model {
                 .iter()
                 .all(|r| matches!(r.status, Status::Done(_) | Status::Failed(_)))
     }
+
+    pub fn processed_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    Status::Done(_) | Status::Failed(_) | Status::Cancelled
+                )
+            })
+            .count()
+    }
+
+    pub fn actionable_count(&self) -> usize {
+        let pending_or_probing = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.status, Status::Pending | Status::Probing))
+            .count();
+        if pending_or_probing > 0 {
+            pending_or_probing
+        } else {
+            self.rows
+                .iter()
+                .filter(|r| matches!(r.status, Status::Cancelled | Status::Failed(_)))
+                .count()
+        }
+    }
+
+    pub fn overall_progress(&self) -> f32 {
+        if self.rows.is_empty() {
+            return 0.0;
+        }
+        self.rows
+            .iter()
+            .map(|r| match r.status {
+                Status::Running(p) => p.clamp(0.0, 0.99),
+                Status::Done(_) | Status::Failed(_) | Status::Cancelled => 1.0,
+                Status::Probing | Status::Pending => 0.0,
+            })
+            .sum::<f32>()
+            / self.rows.len() as f32
+    }
+
+    pub fn summary(&self) -> (String, Option<String>) {
+        let locale = self.locale();
+        if self.rows.is_empty() {
+            return (i18n::tr(locale).empty_summary.into(), None);
+        }
+        if self.running && self.stopping {
+            return (i18n::tr(locale).stopping_banner.into(), None);
+        }
+        let processed = self.processed_count();
+        if processed == 0 && !self.running {
+            return (
+                i18n::pending_summary_text(
+                    locale,
+                    self.rows.len(),
+                    self.rows.iter().map(|r| r.original_size).sum(),
+                ),
+                None,
+            );
+        }
+        let (before, after) = self.rows.iter().fold((0, 0), |(a, b), r| match &r.status {
+            Status::Done(o) => (a + o.original_size, b + o.new_size),
+            _ => (a, b),
+        });
+        (
+            i18n::summary_text(locale, processed, self.rows.len(), before, after),
+            (before > 0).then(|| i18n::size_change_label(locale, before, after)),
+        )
+    }
+
     pub fn changed(&mut self) {
         self.revision += 1;
     }
+
     pub fn notice(&mut self, message: String, error: bool) {
         self.message = message;
         self.error = error;
     }
+
     pub fn accept(&mut self, paths: Vec<PathBuf>) -> Vec<(u64, PathBuf)> {
+        let mut existing: HashSet<PathBuf> = self.rows.iter().map(|r| r.path.clone()).collect();
         let mut fresh = vec![];
         for path in paths {
-            if self.rows.iter().any(|r| r.path == path) {
+            if !existing.insert(path.clone()) {
                 continue;
             }
             let id = self.next_id;
             self.next_id += 1;
+            let idx = self.rows.len();
             self.rows.push(Row {
                 id,
                 path: path.clone(),
@@ -124,51 +260,107 @@ impl Model {
                 thumbnail: None,
                 previous_output: None,
             });
+            self.row_index.insert(id, idx);
             fresh.push((id, path));
         }
         fresh
     }
-    pub fn event(&mut self, event: JobEvent) {
+
+    pub fn event(&mut self, event: JobEvent) -> Option<Row> {
         let (id, status) = match event {
             JobEvent::Progress { id, progress } => (id, Status::Running(progress.clamp(0.0, 1.0))),
             JobEvent::Finished { id, outcome } => (id, Status::Done(outcome)),
             JobEvent::Failed { id, message } => (id, Status::Failed(message)),
             JobEvent::Cancelled { id } => (id, Status::Cancelled),
         };
-        if let Some(row) = self.rows.iter_mut().find(|r| r.id == id) {
-            row.status = status;
-        }
+        let row = self.row_mut(id)?;
+        row.status = status;
+        Some(row.clone())
     }
-    pub fn disconnected(&mut self) {
-        let message = self.label("任务意外中断，请重试", "Task interrupted. Please retry.");
+
+    pub fn disconnected(&mut self) -> Vec<u64> {
+        let message = i18n::tr(self.locale()).worker_interrupted.to_owned();
+        let stopping = self.stopping;
+        let check_all = self.batch_ids.is_empty();
+        let batch_ids = std::mem::take(&mut self.batch_ids);
+        let mut changed_ids = Vec::new();
         for row in &mut self.rows {
-            if matches!(row.status, Status::Running(_)) {
-                row.status = Status::Failed(message.clone());
+            match row.status {
+                Status::Running(_) => {
+                    row.status = Status::Failed(message.clone());
+                    changed_ids.push(row.id);
+                }
+                Status::Pending if check_all || batch_ids.contains(&row.id) => {
+                    row.status = if stopping {
+                        Status::Cancelled
+                    } else {
+                        Status::Failed(message.clone())
+                    };
+                    changed_ids.push(row.id);
+                }
+                _ => {}
             }
         }
         self.running = false;
         self.stopping = false;
+        changed_ids
     }
+
     pub fn has_pending(&self) -> bool {
         self.rows
             .iter()
             .any(|r| matches!(r.status, Status::Pending))
     }
+
     pub fn has_retry(&self) -> bool {
         self.rows
             .iter()
             .any(|r| matches!(r.status, Status::Failed(_) | Status::Cancelled))
     }
+
     pub fn output(&self) -> Option<PathBuf> {
         self.rows.iter().find_map(|r| match &r.status {
             Status::Done(o) => Some(o.output.clone()),
             _ => None,
         })
     }
-    pub fn batch_items(&mut self, rerun: bool) -> Vec<BatchItem> {
+
+    /// Compute candidate batch items without mutating row statuses or outputs.
+    pub fn candidate_items(&self, rerun: bool) -> Vec<BatchItem> {
         let pending = self.has_pending();
         let failed = self.has_retry();
         self.rows
+            .iter()
+            .filter_map(|row| {
+                let eligible = match &row.status {
+                    Status::Pending => true,
+                    Status::Failed(_) | Status::Cancelled => !pending,
+                    Status::Done(out) => rerun && !pending && !failed && out.output != row.path,
+                    _ => false,
+                };
+                if !eligible {
+                    return None;
+                }
+                let replace_ok = match &row.status {
+                    Status::Done(out) => Some(out.output.clone()),
+                    _ => row.previous_output.clone(),
+                };
+                Some(BatchItem {
+                    id: row.id,
+                    path: row.path.clone(),
+                    replace_ok,
+                })
+            })
+            .collect()
+    }
+
+    /// Prepare eligible rows for execution, keeping queued items in `Status::Pending`
+    /// until a worker actually picks them up and emits `JobEvent::Progress`.
+    pub fn batch_items(&mut self, rerun: bool) -> Vec<BatchItem> {
+        let pending = self.has_pending();
+        let failed = self.has_retry();
+        let items: Vec<BatchItem> = self
+            .rows
             .iter_mut()
             .filter_map(|row| {
                 let eligible = match &row.status {
@@ -183,15 +375,18 @@ impl Model {
                 if let Status::Done(out) = &row.status {
                     row.previous_output = Some(out.output.clone());
                 }
-                row.status = Status::Running(0.0);
+                row.status = Status::Pending;
                 Some(BatchItem {
                     id: row.id,
                     path: row.path.clone(),
                     replace_ok: row.previous_output.clone(),
                 })
             })
-            .collect()
+            .collect();
+        self.batch_ids = items.iter().map(|i| i.id).collect();
+        items
     }
+
     pub fn add_preset(&mut self) -> String {
         let mut serial = self.next_id;
         let id = loop {
@@ -201,7 +396,7 @@ impl Model {
             }
             serial += 1;
         };
-        let name = self.label("新预设", "New preset");
+        let name = i18n::tr(self.locale()).default_new_preset_name.to_owned();
         self.config.presets.push(Preset {
             id: id.clone(),
             name,
@@ -212,6 +407,7 @@ impl Model {
         self.changed();
         id
     }
+
     pub fn rename(&mut self, id: &str, name: &str) {
         let name = name.trim();
         if name.is_empty() {
@@ -227,6 +423,7 @@ impl Model {
             self.changed();
         }
     }
+
     pub fn delete_preset(&mut self, id: &str) {
         if self.config.presets.iter().any(|p| p.id == id && p.builtin) {
             return;
@@ -238,6 +435,7 @@ impl Model {
         self.config.normalize();
         self.changed();
     }
+
     pub fn reset(&mut self, id: &str) {
         if let Some(p) = self.config.presets.iter_mut().find(|p| p.id == id) {
             p.options = Preset::reference_options_for_id(id).unwrap_or_default();
@@ -245,19 +443,28 @@ impl Model {
         }
     }
 }
-pub fn would_overwrite(options: &OptimizeOptions) -> bool {
-    !(options.save_mode == SaveMode::Custom
-        || (options.add_subfolder
-            && ghostie_core::safe_subfolder(&options.subfolder_name).is_some())
-        || (options.add_suffix && !ghostie_core::safe_suffix(&options.suffix).is_empty())
-        || options.output_format != OutputFormat::Original)
+
+pub fn overwrite_risk(options: &OptimizeOptions) -> OverwriteRisk {
+    if options.saves_new_files() {
+        OverwriteRisk::None
+    } else if options.output_format == OutputFormat::Original {
+        OverwriteRisk::All
+    } else {
+        OverwriteRisk::SameFormat
+    }
 }
+
+pub fn would_overwrite(options: &OptimizeOptions) -> bool {
+    overwrite_risk(options) == OverwriteRisk::All
+}
+
 pub fn restore_safe_suffix(options: &mut OptimizeOptions) {
     options.add_suffix = true;
     if ghostie_core::safe_suffix(&options.suffix).is_empty() {
         options.suffix = "-min".into();
     }
 }
+
 pub fn dimension(value: &str) -> Option<u32> {
     if value.is_empty() {
         Some(0)
@@ -267,6 +474,7 @@ pub fn dimension(value: &str) -> Option<u32> {
         None
     }
 }
+
 pub fn unique_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

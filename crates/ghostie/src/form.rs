@@ -88,6 +88,40 @@ pub fn description(value: impl Fn() -> String + 'static) -> Text {
 pub fn described(ui: Ui, title: Pick, desc: Pick, help: Option<Pick>) -> View {
     label_block(ui, title, help).child(description(move || desc(strings(ui)).into()))
 }
+pub fn described_with_badge(
+    ui: Ui,
+    title: Pick,
+    desc: Pick,
+    help: Option<Pick>,
+    tag: impl Fn() -> Option<String> + 'static,
+) -> View {
+    let tag = std::rc::Rc::new(tag);
+    let shown_tag = tag.clone();
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(move || title(strings(ui)))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().card_foreground),
+        )
+        .child(dynamic(move || match shown_tag() {
+            Some(label) => badge(move || label.clone()).into_element(),
+            None => view().hidden().into_element(),
+        }));
+    let block = view()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(header)
+        .child(description(move || desc(strings(ui)).into()));
+    match help {
+        Some(help) => block.tooltip(popup_text(ui, help)),
+        None => block,
+    }
+}
 pub fn popup_text(ui: Ui, pick: Pick) -> View {
     view()
         .max_w_72()
@@ -271,10 +305,22 @@ pub fn rail(
     get: fn(&OptimizeOptions) -> u8,
     set: fn(&mut OptimizeOptions, u8),
 ) -> impl IntoElement {
+    rail_with(ui, id, title, max, || false, get, set)
+}
+pub fn rail_with(
+    ui: Ui,
+    id: &'static str,
+    title: Pick,
+    max: f64,
+    extra_disabled: impl Fn() -> bool + 'static,
+    get: fn(&OptimizeOptions) -> u8,
+    set: fn(&mut OptimizeOptions, u8),
+) -> impl IntoElement {
     nsh_base::slider()
         .identified(id)
         .accessibility_label(move || Some(title(strings(ui)).into()))
-        .disabled(move || ui.locked())
+        .disabled(move || ui.locked() || extra_disabled())
+        .disabled_style(|s| s.opacity(0.45))
         .min(1.0)
         .max(max)
         .step(1.0)
@@ -301,17 +347,26 @@ pub fn switch(
     get: fn(&OptimizeOptions) -> bool,
     set: fn(&mut OptimizeOptions, bool),
 ) -> impl IntoElement {
+    switch_with(ui, id, title, || false, get, set)
+}
+pub fn switch_with(
+    ui: Ui,
+    id: &'static str,
+    title: Pick,
+    extra_disabled: impl Fn() -> bool + 'static,
+    get: fn(&OptimizeOptions) -> bool,
+    set: fn(&mut OptimizeOptions, bool),
+) -> impl IntoElement {
     nsh_base::switch()
         .identified(id)
         .accessibility_label(move || Some(title(strings(ui)).into()))
-        .disabled(move || ui.locked())
+        .disabled(move || ui.locked() || extra_disabled())
+        .disabled_style(|s| s.opacity(0.45))
         .checked(move || ui.state.with(|m| get(m.options())))
         .flex_shrink_0()
-        .track_class(
-            "w-8 p-0.5 rounded-full bg-muted transition-colors checked:bg-primary disabled:opacity-50",
-        )
+        .track_class("w-8 p-0.5 rounded-full bg-muted transition-colors checked:bg-primary")
         .thumb_class(
-            "size-4 rounded-full bg-primary-foreground shadow-sm transition-transform checked:translate-x-3",
+            "size-4 rounded-full bg-switch-thumb checked:bg-primary-foreground shadow-sm transition-transform checked:translate-x-3",
         )
         .on_change(move |v: &bool| {
             let v = *v;
@@ -327,13 +382,14 @@ pub enum Field {
     Height,
 }
 impl Field {
-    fn label(self, ui: Ui) -> String {
+    fn label(self, ui: Ui) -> &'static str {
+        let s = strings(ui);
         match self {
-            Self::Directory => ui.label("输出目录", "Output folder"),
-            Self::Subfolder => ui.label("子文件夹名称", "Subfolder name"),
-            Self::Suffix => ui.label("文件名后缀", "Filename suffix"),
-            Self::Width => ui.label("宽度（像素）", "Width in pixels"),
-            Self::Height => ui.label("高度（像素）", "Height in pixels"),
+            Self::Directory => s.field_directory,
+            Self::Subfolder => s.field_subfolder,
+            Self::Suffix => s.field_suffix,
+            Self::Width => s.field_width,
+            Self::Height => s.field_height,
         }
     }
     fn value(self, o: &OptimizeOptions) -> String {
@@ -420,15 +476,10 @@ pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
             if valid.get() {
                 view().hidden().into_element()
             } else {
-                text(move || {
-                    ui.label(
-                        "请输入 0–999999 的整数",
-                        "Enter a whole number from 0 to 999999",
-                    )
-                })
-                .text_xs()
-                .text_color(move || theme().destructive)
-                .into_element()
+                text(move || strings(ui).invalid_dimension)
+                    .text_xs()
+                    .text_color(move || theme().destructive)
+                    .into_element()
             }
         }))
 }

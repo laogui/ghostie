@@ -583,3 +583,322 @@ fn dropping_nested_folder_uri_imports_all_supported_images() {
     assert_eq!(app.screen().count("text:top.png").unwrap(), 1);
     assert_eq!(app.screen().count("text:nested.png").unwrap(), 1);
 }
+
+fn jpeg(path: &Path) -> Vec<u8> {
+    use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, ImageEncoder};
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, 90)
+        .write_image(&[200u8; 12], 2, 2, ExtendedColorType::Rgb8)
+        .unwrap();
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn explicit_same_format_without_suffix_triggers_overwrite_confirmation_and_restores_min_on_cancel()
+{
+    for (format, filename, expected_min, make_file) in [
+        (
+            ghostie_core::OutputFormat::Png,
+            "same.png",
+            "same-min.png",
+            png as fn(&Path) -> Vec<u8>,
+        ),
+        (
+            ghostie_core::OutputFormat::Jpeg,
+            "same.jpg",
+            "same-min.jpg",
+            jpeg as fn(&Path) -> Vec<u8>,
+        ),
+    ] {
+        let mut config = english();
+        config.active_mut().options.output_format = format;
+        config.active_mut().options.add_suffix = false;
+        let (summary_line, risk) =
+            i18n::save_summary_line(ghostie_core::Locale::En, &config.active().options);
+        assert!(risk, "{summary_line}");
+        assert!(
+            summary_line.contains("Overwrites same-format originals"),
+            "{summary_line}"
+        );
+
+        let (mut app, dir, cfg_path) = start_harness(config, 580.0);
+        assert!(app
+            .screen()
+            .matches("text:/Overwrites same-format originals/")
+            .unwrap());
+        app.press("id:open-settings").unwrap();
+        assert!(app.screen().shows("Overwrites same-format originals"));
+        assert!(!app.screen().shows("Saves a new file, keeps originals"));
+        app.press("id:close-settings").unwrap();
+
+        let source = dir.path().join(filename);
+        let original = make_file(&source);
+        app.on_dialog(|_| DialogAnswer::Press("Cancel".into()));
+        app.on_pick_paths(vec![source.clone()]).unwrap();
+        app.press("id:drop-zone").unwrap();
+        app.wait_until("ready", Duration::from_secs(3), |s| {
+            s.enabled("id:primary-go") == Ok(true)
+        })
+        .unwrap();
+
+        app.press("id:primary-go").unwrap();
+        app.wait_for("Replacement cancelled; safe suffix restored")
+            .unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(app.screen().shows("Queued"));
+        app.wait_until("safe suffix persisted", Duration::from_secs(3), |_| {
+            let saved = ghostie_core::load_config_from(&cfg_path);
+            saved.active().options.add_suffix && saved.active().options.suffix == "-min"
+        })
+        .unwrap();
+
+        app.press("id:primary-go").unwrap();
+        app.wait_for("id:recompress").unwrap();
+        assert!(dir.path().join(expected_min).exists());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+}
+
+#[test]
+fn custom_save_mode_pointing_to_source_folder_without_suffix_triggers_overwrite_confirmation() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("custom_dir_source.png");
+    let original = png(&source);
+
+    let mut config = english();
+    config.active_mut().options.save_mode = ghostie_core::SaveMode::Custom;
+    config.active_mut().options.custom_directory = source_dir.path().to_string_lossy().into_owned();
+    config.active_mut().options.add_subfolder = false;
+    config.active_mut().options.add_suffix = false;
+
+    let (mut app, _cfg_dir, cfg_path) = start_harness(config, 580.0);
+    app.on_dialog(|_| DialogAnswer::Press("Cancel".into()));
+    app.on_pick_paths(vec![source.clone()]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+
+    app.press("id:primary-go").unwrap();
+    app.wait_for("Replacement cancelled; safe suffix restored")
+        .unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(app.screen().shows("Queued"));
+    app.wait_until("safe suffix persisted", Duration::from_secs(3), |_| {
+        let saved = ghostie_core::load_config_from(&cfg_path);
+        saved.active().options.add_suffix && saved.active().options.suffix == "-min"
+    })
+    .unwrap();
+
+    app.press("id:primary-go").unwrap();
+    app.wait_for("id:recompress").unwrap();
+    assert!(source_dir.path().join("custom_dir_source-min.png").exists());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn png_only_settings_disabled_when_webp_output_is_chosen() {
+    let (mut app, _dir, _) = start_harness(english(), 580.0);
+    app.press("id:open-settings").unwrap();
+    app.press("id:toggle-advanced").unwrap();
+    app.wait_for("id:optimize-alpha").unwrap();
+
+    for id in [
+        "id:png-level",
+        "id:interlace",
+        "id:zopfli",
+        "id:optimize-alpha",
+    ] {
+        assert_eq!(
+            app.screen().enabled(id),
+            Ok(true),
+            "{id} should start enabled"
+        );
+    }
+    assert!(!app.screen().shows("PNG only"));
+
+    for lossy in ["WebP", "JPEG", "AVIF"] {
+        choose(&mut app, "id:output-format", &format!("text:{lossy}"));
+        for id in [
+            "id:png-level",
+            "id:interlace",
+            "id:zopfli",
+            "id:optimize-alpha",
+        ] {
+            assert_eq!(
+                app.screen().enabled(id),
+                Ok(false),
+                "{id} should be disabled for {lossy}"
+            );
+        }
+        assert!(app.screen().shows("PNG only"));
+    }
+
+    for png_capable in ["PNG", "Keep Original"] {
+        choose(&mut app, "id:output-format", &format!("text:{png_capable}"));
+        for id in [
+            "id:png-level",
+            "id:interlace",
+            "id:zopfli",
+            "id:optimize-alpha",
+        ] {
+            assert_eq!(
+                app.screen().enabled(id),
+                Ok(true),
+                "{id} should re-enable for {png_capable}"
+            );
+        }
+        assert!(!app.screen().shows("PNG only"));
+    }
+}
+
+#[test]
+fn batch_items_keeps_queued_rows_pending_until_worker_progress_arrives() {
+    let mut m = Model::new(english());
+    let ids = m.accept(vec![
+        PathBuf::from("one.png"),
+        PathBuf::from("two.png"),
+        PathBuf::from("three.png"),
+    ]);
+    for row in &mut m.rows {
+        row.status = Status::Pending;
+        row.original_size = 1000;
+    }
+    m.rows[2].status = Status::Cancelled;
+    // When Pending rows exist, Cancelled is ineligible; candidate_items must not mutate statuses.
+    let candidates = m.candidate_items(false);
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(m.rows[0].status, Status::Pending);
+    assert_eq!(m.rows[1].status, Status::Pending);
+    assert_eq!(m.rows[2].status, Status::Cancelled);
+
+    m.rows[2].status = Status::Pending;
+    let items = m.batch_items(false);
+    assert_eq!(items.len(), 3);
+    assert!(m.rows.iter().all(|r| r.status == Status::Pending));
+
+    m.running = true;
+    assert_eq!(m.overall_progress(), 0.0);
+
+    // Worker picks up first item: only row 0 transitions to Running.
+    m.event(JobEvent::Progress {
+        id: ids[0].0,
+        progress: 0.5,
+    });
+    assert_eq!(m.rows[0].status, Status::Running(0.5));
+    assert_eq!(m.rows[1].status, Status::Pending);
+    assert_eq!(m.rows[2].status, Status::Pending);
+
+    // First item finishes, second item starts, third item still queued in Pending.
+    let outcome = ghostie_core::OptimizeOutcome {
+        output: PathBuf::from("one-min.png"),
+        original_size: 1000,
+        new_size: 600,
+        width: 2,
+        height: 2,
+        kept_original: false,
+        action: ghostie_core::OutcomeAction::Optimized,
+    };
+    m.event(JobEvent::Finished {
+        id: ids[0].0,
+        outcome,
+    });
+    m.event(JobEvent::Progress {
+        id: ids[1].0,
+        progress: 0.4,
+    });
+    assert_eq!(m.processed_count(), 1);
+    assert_eq!(m.rows[1].status, Status::Running(0.4));
+    assert_eq!(m.rows[2].status, Status::Pending);
+
+    // Mid-batch disconnect while stopping: Running -> Failed, queued Pending -> Cancelled,
+    // while a newly added post-batch Pending row stays Pending.
+    let extra = m.accept(vec![PathBuf::from("later.png")]);
+    m.row_mut(extra[0].0).unwrap().status = Status::Pending;
+    m.stopping = true;
+    m.disconnected();
+    assert!(matches!(m.rows[0].status, Status::Done(_)));
+    assert!(matches!(m.rows[1].status, Status::Failed(_)));
+    assert_eq!(m.rows[2].status, Status::Cancelled);
+    assert_eq!(m.rows[3].status, Status::Pending);
+    assert!(!m.running && !m.stopping);
+}
+
+#[test]
+fn folder_picker_entry_imports_folders_and_preserves_layout_bounds() {
+    let snapshot = std::sync::Arc::new(std::sync::Mutex::new(LayoutSnapshot::default()));
+    let observed = snapshot.clone();
+    let (mut app, dir, _) = start_observed(english(), 420.0, move |_, batch| {
+        observed.lock().unwrap().apply(batch)
+    });
+    let folder1 = dir.path().join("batch1");
+    let folder2 = dir.path().join("batch2");
+    std::fs::create_dir_all(&folder1).unwrap();
+    std::fs::create_dir_all(&folder2).unwrap();
+    png(&folder1.join("first.png"));
+    png(&folder2.join("second.png"));
+
+    app.on_pick_paths(vec![folder1]).unwrap();
+    app.press("id:open-folder").unwrap();
+    app.wait_until("first folder imported", Duration::from_secs(5), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    assert_eq!(app.screen().count("text:first.png").unwrap(), 1);
+
+    app.on_pick_paths(vec![folder2]).unwrap();
+    app.press("id:add-folder").unwrap();
+    app.wait_until("second folder imported", Duration::from_secs(5), |s| {
+        s.count("text:second.png") == Ok(1) && s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+
+    let layout = snapshot.lock().unwrap();
+    let list = layout.bounds("file-list");
+    let output = layout.bounds("quick-save-bar");
+    assert_eq!(
+        (list.origin.x.0, list.origin.y.0, list.size.width.0),
+        (16.0, 40.0, 420.0 - 32.0)
+    );
+    assert!(
+        output.origin.y.0 + output.size.height.0 <= 588.5,
+        "{output:?}"
+    );
+}
+
+#[test]
+fn palette_and_theme_tokens_align_and_dark_primary_foreground_has_ink_contrast() {
+    let parsed = nsh_base::Theme::from_json(include_str!("theme.json")).unwrap();
+    let dark_p = palette::Palette::new(true);
+    let light_p = palette::Palette::new(false);
+    assert_eq!(
+        parsed.primary_foreground.dark.to_hex().to_ascii_lowercase(),
+        format!("#{:06x}", dark_p.on_accent)
+    );
+    assert_eq!(
+        parsed
+            .primary_foreground
+            .light
+            .to_hex()
+            .to_ascii_lowercase(),
+        format!("#{:06x}", light_p.on_accent)
+    );
+    assert_eq!(
+        parsed.background.dark.to_hex().to_ascii_lowercase(),
+        format!("#{:06x}", dark_p.bg)
+    );
+    assert_eq!(
+        parsed.background.light.to_hex().to_ascii_lowercase(),
+        format!("#{:06x}", light_p.bg)
+    );
+    assert_eq!(
+        parsed.primary.dark.to_hex().to_ascii_lowercase(),
+        format!("#{:06x}", dark_p.accent)
+    );
+    assert_eq!(
+        parsed.primary.light.to_hex().to_ascii_lowercase(),
+        format!("#{:06x}", light_p.accent)
+    );
+}

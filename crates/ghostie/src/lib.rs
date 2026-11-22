@@ -2,7 +2,7 @@
 mod bindings;
 mod components;
 mod form;
-pub mod i18n;
+mod i18n;
 mod icons;
 mod jobs;
 mod model;

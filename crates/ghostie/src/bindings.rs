@@ -1,27 +1,42 @@
 //! Engine-thread bindings. Workers send data; only this layer writes signals.
 use crate::{
-    jobs,
-    model::{restore_safe_suffix, unique_millis, would_overwrite, Model, Section, Status},
+    i18n, jobs,
+    model::{restore_safe_suffix, unique_millis, would_overwrite, Model, Row, Section, Status},
 };
-use ghostie_core::{AppConfig, OptimizeOptions, ScanFilter, ThemePreference};
+use ghostie_core::{AppConfig, JobEvent, Locale, OptimizeOptions, ScanFilter, ThemePreference};
 use nsh_base::alert_dialog;
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::{element::create_root, file_dialog::OpenDialog, prelude::*};
 use std::{
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
+use tokio::sync::Semaphore;
 
 type Save = (u64, AppConfig, PathBuf);
+const THUMB_CONCURRENCY: usize = 4;
+
 #[derive(Clone, Copy)]
 pub struct Ui {
     owner: Stored<Owner>,
     pub state: Signal<Model>,
+    pub row_ids: Signal<Vec<u64>>,
+    rows: Stored<HashMap<u64, (Owner, Signal<Row>)>>,
+    pub locale: Memo<Locale>,
+    pub running: Memo<bool>,
+    pub dialog: Memo<bool>,
+    pub menu_open: Memo<bool>,
+    pub settings: Memo<bool>,
+    pub summary: Memo<(String, Option<String>)>,
+    pub overall: Memo<f32>,
     pub path: Stored<Option<PathBuf>>,
     imports: Stored<Vec<Spawned<()>>>,
+    scan_cancel: Stored<Arc<AtomicBool>>,
+    thumb_sem: Stored<Arc<Semaphore>>,
     cache: Stored<Option<Arc<tempfile::TempDir>>>,
     saves: Stored<mpsc::Sender<Save>>,
     pub settings_button: ElementRef,
@@ -29,25 +44,61 @@ pub struct Ui {
     pub rename_draft: Signal<String>,
     pub scrolls: Stored<[(f32, f32); 2]>,
 }
+
 impl Ui {
     pub fn new(config: AppConfig, path: Option<PathBuf>) -> Self {
         let state = signal_with(Model::new(config), SignalEquals::Never);
+        let row_ids = signal(Vec::new());
+        let rows = stored(HashMap::new());
+        let locale = computed(move || state.with(|m| m.locale()));
+        let running = computed(move || state.with(|m| m.running));
+        let dialog = computed(move || state.with(|m| m.dialog));
+        let menu_open = computed(move || state.with(|m| m.menu_open));
+        let settings = computed(move || state.with(|m| m.settings));
+        let summary = computed(move || state.with(Model::summary));
+        let overall = computed(move || state.with(Model::overall_progress));
+
+        let save_guard = Arc::new((Mutex::new(()), AtomicU64::new(0)));
+        let worker_guard = save_guard.clone();
         let (tx, rx) = mpsc::channel::<Save>();
         let (results, mut saved) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
             for (revision, config, path) in rx {
-                let result =
-                    ghostie_core::save_config_to(&config, &path).map_err(|e| e.to_string());
+                let result = {
+                    let _lock = worker_guard.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if revision < worker_guard.1.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        let res =
+                            ghostie_core::save_config_to(&config, &path).map_err(|e| e.to_string());
+                        if res.is_ok() {
+                            worker_guard.1.fetch_max(revision, Ordering::Release);
+                        }
+                        res
+                    }
+                };
                 if results.send((revision, result)).is_err() {
                     break;
                 }
             }
         });
+
         let ui = Self {
             owner: stored(Owner::current()),
             state,
+            row_ids,
+            rows,
+            locale,
+            running,
+            dialog,
+            menu_open,
+            settings,
+            summary,
+            overall,
             path: stored(path),
             imports: stored(vec![]),
+            scan_cancel: stored(Arc::new(AtomicBool::new(false))),
+            thumb_sem: stored(Arc::new(Semaphore::new(THUMB_CONCURRENCY))),
             cache: stored(
                 tempfile::Builder::new()
                     .prefix("ghostie-")
@@ -61,20 +112,19 @@ impl Ui {
             rename_draft: signal(String::new()),
             scrolls: stored([(0.0, 0.0); 2]),
         };
+
         spawn(async move {
             while let Some((revision, result)) = saved.recv().await {
                 state.update(|m| match result {
                     Ok(()) => m.saved_revision = m.saved_revision.max(revision),
-                    Err(error) => m.notice(
-                        format!(
-                            "{}: {error}",
-                            m.label("设置保存失败", "Could not save settings")
-                        ),
-                        true,
-                    ),
+                    Err(error) => {
+                        let msg = i18n::save_settings_failed(m.locale(), &error);
+                        m.notice(msg, true);
+                    }
                 });
             }
         });
+
         let appearance = computed(move || state.with(|m| m.config.theme.clone()));
         effect(move || {
             set_color_scheme(match appearance.get() {
@@ -85,53 +135,98 @@ impl Ui {
         });
         let language = computed(move || state.with(|m| m.config.language));
         effect(move || ghostie_core::set_current_locale(language.get().resolve()));
-        cleanup(move || state.with(|m| m.cancel.store(true, Ordering::Relaxed)));
+
+        let exit_path = ui.path;
+        let exit_scan = ui.scan_cancel;
+        cleanup(move || {
+            exit_scan.with(|c| c.store(true, Ordering::Relaxed));
+            state.with_untracked(|m| {
+                m.cancel.store(true, Ordering::Relaxed);
+                if m.revision != m.saved_revision && !m.dialog {
+                    if let Some(path) = exit_path.with(|p| p.clone()) {
+                        let _lock = save_guard.0.lock().unwrap_or_else(|e| e.into_inner());
+                        if ghostie_core::save_config_to(&m.config, &path).is_ok() {
+                            save_guard.1.fetch_max(m.revision, Ordering::Release);
+                        }
+                    }
+                }
+            });
+        });
+
         ui
     }
+
     pub fn spawn(self, future: impl std::future::Future<Output = ()> + 'static) -> Spawned<()> {
         self.owner.with(|owner| owner.run(|| spawn(future)))
     }
-    pub fn label(self, zh: &str, en: &str) -> String {
-        self.state.with(|m| m.label(zh, en))
-    }
+
     pub fn locked(self) -> bool {
-        self.state.with(|m| m.running || m.dialog)
+        self.running.get() || self.dialog.get()
     }
+
+    fn locked_now(self) -> bool {
+        self.state.with_untracked(|m| m.running || m.dialog)
+    }
+
+    pub fn row_signal(self, id: u64) -> Option<ReadSignal<Row>> {
+        self.rows
+            .with(|map| map.get(&id).map(|(_, sig)| sig.read_only()))
+    }
+
+    fn has_row(self, id: u64) -> bool {
+        self.rows.with(|map| map.contains_key(&id))
+    }
+
+    fn sync_row(self, id: u64) {
+        let Some(row) = self.state.with_untracked(|m| m.row(id).cloned()) else {
+            return;
+        };
+        if let Some(sig) = self.rows.with(|map| map.get(&id).map(|(_, sig)| *sig)) {
+            sig.set(row);
+        }
+    }
+
     pub fn persist(self, debounce: bool) {
-        let revision = self.state.with(|m| m.revision);
+        let revision = self.state.with_untracked(|m| m.revision);
         self.spawn(async move {
             if debounce {
                 timer(Duration::from_millis(400)).await;
             }
-            if self.state.with(|m| m.revision != revision || m.dialog) {
+            if self
+                .state
+                .with_untracked(|m| m.revision != revision || m.dialog)
+            {
                 return;
             }
             if let Some(path) = self.path.with(|p| p.clone()) {
-                let config = self.state.with(|m| m.config.clone());
+                let config = self.state.with_untracked(|m| m.config.clone());
                 if self
                     .saves
                     .with(|tx| tx.send((revision, config, path)))
                     .is_err()
                 {
-                    self.fail(self.label("设置保存任务已关闭", "Settings writer closed"));
+                    let msg = i18n::tr(self.locale.get_untracked()).settings_writer_closed;
+                    self.fail(msg.into());
                 }
             }
         });
     }
+
     pub fn fail(self, error: String) {
         self.state.update(|m| m.notice(error, true));
     }
+
     pub fn edit(self, mutate: impl FnOnce(&mut OptimizeOptions), debounce: bool) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
-        let was = self.state.with(|m| would_overwrite(m.options()));
+        let was = self.state.with_untracked(|m| would_overwrite(m.options()));
         self.state.update(|m| {
             mutate(&mut m.config.active_mut().options);
             m.config.active_mut().options = m.options().clone().normalized();
             m.changed();
         });
-        if !was && self.state.with(|m| would_overwrite(m.options())) {
+        if !was && self.state.with_untracked(|m| would_overwrite(m.options())) {
             self.state.update(|m| m.dialog = true);
             self.spawn(async move {
                 let accepted = self.confirm().await;
@@ -149,13 +244,26 @@ impl Ui {
             self.persist(debounce);
         }
     }
+
     async fn confirm(self) -> bool {
-        match alert_dialog().title(self.label("覆盖原图？", "Replace originals?"))
-            .description(self.label("此设置可能替换源文件。此操作无法撤销，每次开始前都会再次确认。", "These settings may replace source files. This cannot be undone. Each batch requires confirmation."))
-            .cancel("cancel",self.label("取消", "Cancel")).destructive("replace",self.label("覆盖", "Replace")).close_on_escape(true).show().await {
-                Ok(answer)=>answer.action.as_deref()==Some("replace"),Err(error)=>{self.fail(error);false}
+        let s = i18n::tr(self.locale.get_untracked());
+        match alert_dialog()
+            .title(s.overwrite_confirm_title)
+            .description(s.overwrite_confirm_body)
+            .cancel("cancel", s.cancel)
+            .destructive("replace", s.overwrite_confirm_accept)
+            .close_on_escape(true)
+            .show()
+            .await
+        {
+            Ok(answer) => answer.action.as_deref() == Some("replace"),
+            Err(error) => {
+                self.fail(error);
+                false
             }
+        }
     }
+
     pub fn settings(self, open: bool) {
         self.commit_rename();
         self.composing.set(false);
@@ -166,14 +274,21 @@ impl Ui {
             m.editing_preset = None;
         });
         if !open {
+            if self
+                .state
+                .with_untracked(|m| m.revision != m.saved_revision && !m.dialog)
+            {
+                self.persist(false);
+            }
             self.spawn(async move {
                 next_frame().await;
                 self.settings_button.focus();
             });
         }
     }
+
     pub fn switch_preset(self, id: String) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
         self.commit_rename();
@@ -187,8 +302,9 @@ impl Ui {
         });
         self.persist(false);
     }
+
     pub fn new_preset(self) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
         self.commit_rename();
@@ -197,18 +313,21 @@ impl Ui {
             m.editing_preset = Some(id);
             m.widget_epoch += 1;
         });
-        self.rename_draft
-            .set(self.state.with(|m| m.config.active().name.clone()));
+        self.rename_draft.set(
+            self.state
+                .with_untracked(|m| m.config.active().name.clone()),
+        );
         self.persist(false);
     }
+
     /// Deleting a preset cannot be undone, so it asks first and names the
     /// preset it removes.
     pub fn delete_active_preset(self) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
         self.commit_rename();
-        let Some((id, name)) = self.state.with(|m| {
+        let Some((id, name)) = self.state.with_untracked(|m| {
             let p = m.config.active();
             (!p.builtin).then(|| (p.id.clone(), p.display_name(m.locale()).to_owned()))
         }) else {
@@ -216,14 +335,13 @@ impl Ui {
         };
         self.state.update(|m| m.dialog = true);
         self.spawn(async move {
+            let locale = self.locale.get_untracked();
+            let s = i18n::tr(locale);
             let answer = alert_dialog()
-                .title(self.label(&format!("删除“{name}”？"), &format!("Delete “{name}”?")))
-                .description(self.label(
-                    "预设中的参数会一并删除，此操作无法撤销。",
-                    "Its settings are removed too. This can't be undone.",
-                ))
-                .cancel("cancel", self.label("取消", "Cancel"))
-                .destructive("delete", self.label("删除", "Delete"))
+                .title(i18n::delete_preset_confirm_title(locale, &name))
+                .description(s.delete_preset_confirm_body)
+                .cancel("cancel", s.cancel)
+                .destructive("delete", s.delete_preset_confirm_accept)
                 .close_on_escape(true)
                 .show()
                 .await;
@@ -246,9 +364,10 @@ impl Ui {
             }
         });
     }
+
     pub fn begin_rename(self, id: String) {
         self.commit_rename();
-        let name = self.state.with(|m| {
+        let name = self.state.with_untracked(|m| {
             m.config
                 .presets
                 .iter()
@@ -260,17 +379,19 @@ impl Ui {
             self.state.update(|m| m.editing_preset = Some(id));
         }
     }
+
     pub fn commit_rename(self) {
-        let Some(id) = self.state.with(|m| m.editing_preset.clone()) else {
+        let Some(id) = self.state.with_untracked(|m| m.editing_preset.clone()) else {
             return;
         };
-        let name = self.rename_draft.get();
+        let name = self.rename_draft.get_untracked();
         self.state.update(|m| {
             m.rename(&id, &name);
             m.editing_preset = None;
         });
         self.persist(false);
     }
+
     pub fn section(self, section: Section) {
         self.commit_rename();
         self.state.update(|m| {
@@ -278,17 +399,27 @@ impl Ui {
             m.section = section;
         });
     }
+
     pub fn clear(self) {
-        if self.state.with(|m| m.running || m.dialog) {
+        if self.locked_now() {
             return;
         }
+        let previous_cancel = self.scan_cancel.replace(Arc::new(AtomicBool::new(false)));
+        previous_cancel.store(true, Ordering::Relaxed);
         self.imports.with(|tasks| {
             for task in tasks.drain(..) {
                 task.cancel();
             }
         });
+        self.row_ids.set(Vec::new());
+        let disposed: Vec<Owner> = self
+            .rows
+            .with(|map| map.drain().map(|(_, (owner, _))| owner).collect());
+        for owner in disposed {
+            owner.dispose();
+        }
         self.state.update(|m| {
-            m.rows.clear();
+            m.clear_rows();
             m.importing = 0;
             m.message.clear();
         });
@@ -300,18 +431,22 @@ impl Ui {
                 .map(Arc::new);
         });
     }
+
     pub fn remove(self, id: u64) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
-        let thumbnail = self.state.with(|m| {
-            m.rows
-                .iter()
-                .find(|r| r.id == id)
-                .and_then(|r| r.thumbnail.clone())
+        let mut removed = None;
+        let mut ids = Vec::new();
+        self.state.update(|m| {
+            removed = m.remove_row(id);
+            ids = m.rows.iter().map(|r| r.id).collect();
         });
-        self.state.update(|m| m.rows.retain(|r| r.id != id));
-        if let Some(uri) = thumbnail {
+        self.row_ids.set(ids);
+        if let Some((owner, _)) = self.rows.with(|map| map.remove(&id)) {
+            owner.dispose();
+        }
+        if let Some(uri) = removed.and_then(|r| r.thumbnail) {
             self.spawn(async move {
                 let _ = blocking(move || {
                     if let Ok(path) = url::Url::parse(&uri)
@@ -324,102 +459,218 @@ impl Ui {
             });
         }
     }
+
     pub fn import_urls(self, urls: Vec<String>) {
         match jobs::file_urls(urls) {
             Ok(paths) => self.import(paths),
             Err(error) => self.fail(error),
         }
     }
+
     pub fn import(self, paths: Vec<PathBuf>) {
-        if self.state.with(|m| m.dialog || m.settings) {
+        if self.state.with_untracked(|m| m.dialog || m.settings) {
             return;
         }
-        let filter = ScanFilter::from_options(&self.state.with(|m| m.options().clone()));
+        let filter = ScanFilter::from_options(&self.state.with_untracked(|m| m.options().clone()));
+        let scan_cancel = self.scan_cancel.get();
         self.state.update(|m| {
             m.importing += 1;
             m.message.clear();
         });
         let task = self.spawn(async move {
-            let found =
-                blocking(move || ghostie_core::collect_image_files_report(&paths, &filter, None))
-                    .await;
+            let scan_token = scan_cancel.clone();
+            let found = blocking(move || {
+                ghostie_core::collect_image_files_report(&paths, &filter, Some(&scan_token))
+            })
+            .await;
+            if scan_cancel.load(Ordering::Relaxed) {
+                return;
+            }
             match found {
                 Ok(report) => {
                     let empty = report.files.is_empty();
                     let permission_denied = report.permission_denied;
-                    let mut fresh = vec![];
-                    self.state.update(|m| fresh = m.accept(report.files));
-                    if fresh.is_empty() {
-                        if empty && permission_denied {
-                            self.fail(self.label(
-                                "没有权限读取所选文件或文件夹",
-                                "Permission denied while reading the selected files or folders",
-                            ));
-                        } else {
-                            self.state.update(|m| {
-                                m.notice(
-                                    m.label(
-                                        if empty {
-                                            "没有找到支持的图片"
-                                        } else {
-                                            "这些图片已在列表中"
-                                        },
-                                        if empty {
-                                            "No supported images found"
-                                        } else {
-                                            "These images are already in the list"
-                                        },
-                                    ),
-                                    false,
-                                )
+                    let mut fresh = Vec::new();
+                    let mut created_rows = Vec::new();
+                    let mut all_ids = Vec::new();
+                    self.state.update(|m| {
+                        fresh = m.accept(report.files);
+                        for &(id, _) in &fresh {
+                            if let Some(row) = m.row(id) {
+                                created_rows.push(row.clone());
+                            }
+                        }
+                        all_ids = m.rows.iter().map(|r| r.id).collect();
+                    });
+                    if !created_rows.is_empty() {
+                        for row in created_rows {
+                            let id = row.id;
+                            let entry = self
+                                .owner
+                                .with(|owner| owner.run(|| create_root(|| signal(row))));
+                            self.rows.with(|map| {
+                                map.insert(id, entry);
                             });
                         }
+                        self.row_ids.set(all_ids);
+                    } else if empty && permission_denied {
+                        let msg = i18n::tr(self.locale.get_untracked()).permission_denied_import;
+                        self.fail(msg.into());
+                    } else {
+                        self.state.update(|m| {
+                            let s = i18n::tr(m.locale());
+                            m.notice(
+                                if empty {
+                                    s.no_supported_images
+                                } else {
+                                    s.already_in_list
+                                }
+                                .into(),
+                                false,
+                            );
+                        });
                     }
-                    for (id, path) in fresh {
-                        let cache = self.cache.with(|c| c.clone());
-                        let result = blocking(move || {
-                            let mut probe = ghostie_core::probe_image(&path);
-                            let thumb =
-                                cache
-                                    .zip(probe.thumbnail_png.take())
-                                    .and_then(|(dir, png)| {
-                                        let path = dir.path().join(format!("{id}.png"));
-                                        std::fs::write(&path, png).ok()?;
-                                        url::Url::from_file_path(path).ok().map(|u| u.to_string())
-                                    });
-                            (probe, thumb)
+
+                    // Phase 1: fast header probe so `primary-go` unlocks immediately.
+                    let mut thumb_jobs = Vec::new();
+                    for chunk in fresh.chunks(32) {
+                        if scan_cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let items = chunk.to_vec();
+                        let chunk_cancel = scan_cancel.clone();
+                        let probed = blocking(move || {
+                            let mut out = Vec::with_capacity(items.len());
+                            for (id, path) in items {
+                                if chunk_cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let probe = jobs::probe_header(&path);
+                                out.push((id, path, probe));
+                            }
+                            out
                         })
                         .await;
-                        match result {
-                            Ok((probe, thumb)) => self.state.update(|m| {
-                                if let Some(row) = m.rows.iter_mut().find(|r| r.id == id) {
-                                    row.original_size = probe.file_size;
-                                    row.dimensions = probe.width.zip(probe.height);
-                                    row.format = probe
-                                        .format
-                                        .map(|f| f.label().to_owned())
-                                        .unwrap_or_default();
-                                    row.thumbnail = thumb;
-                                    row.status = Status::Pending;
-                                }
-                            }),
-                            Err(error) => self.state.update(|m| {
-                                if let Some(row) = m.rows.iter_mut().find(|r| r.id == id) {
-                                    row.status = Status::Failed(error.to_string());
-                                }
-                            }),
+                        if scan_cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        match probed {
+                            Ok(results) => {
+                                batch(|| {
+                                    self.state.update(|m| {
+                                        for (id, _, probe) in &results {
+                                            if let Some(row) = m.row_mut(*id) {
+                                                row.original_size = probe.file_size;
+                                                row.dimensions = probe.dimensions;
+                                                row.format = probe
+                                                    .format
+                                                    .map(|f| f.label().to_owned())
+                                                    .unwrap_or_default();
+                                                if matches!(row.status, Status::Probing) {
+                                                    row.status = Status::Pending;
+                                                }
+                                            }
+                                        }
+                                    });
+                                    for (id, path, probe) in results {
+                                        self.sync_row(id);
+                                        if jobs::should_generate_thumbnail(&probe) {
+                                            thumb_jobs.push((id, path));
+                                        }
+                                    }
+                                });
+                            }
+                            Err(error) => {
+                                let msg = error.to_string();
+                                batch(|| {
+                                    self.state.update(|m| {
+                                        for (id, _) in chunk {
+                                            if let Some(row) = m.row_mut(*id) {
+                                                row.status = Status::Failed(msg.clone());
+                                            }
+                                        }
+                                    });
+                                    for (id, _) in chunk {
+                                        self.sync_row(*id);
+                                    }
+                                });
+                            }
                         }
                     }
+
+                    self.state
+                        .update(|m| m.importing = m.importing.saturating_sub(1));
+
+                    // Phase 2: bounded async thumbnail generation (never overwrites status).
+                    if !thumb_jobs.is_empty() && !scan_cancel.load(Ordering::Relaxed) {
+                        let workers = thumb_jobs.len().min(THUMB_CONCURRENCY);
+                        let queue = Arc::new(Mutex::new(VecDeque::from(thumb_jobs)));
+                        let sem = self.thumb_sem.get();
+                        let cache = self.cache.get();
+                        for _ in 0..workers {
+                            let queue = queue.clone();
+                            let sem = sem.clone();
+                            let cache = cache.clone();
+                            let thumb_cancel = scan_cancel.clone();
+                            let worker = self.spawn(async move {
+                                loop {
+                                    if thumb_cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+                                    let Some((id, path)) = next else { break };
+                                    let Ok(_permit) = sem.clone().acquire_owned().await else {
+                                        break;
+                                    };
+                                    if thumb_cancel.load(Ordering::Relaxed) || !self.has_row(id) {
+                                        continue;
+                                    }
+                                    let Some(ref dir) = cache else { break };
+                                    let cache_dir = dir.path().to_path_buf();
+                                    let thumb = blocking(move || {
+                                        jobs::generate_thumbnail_url(&path, id, &cache_dir)
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    if thumb_cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    if let Some(uri) = thumb {
+                                        if self.has_row(id) {
+                                            batch(|| {
+                                                self.state.update(|m| {
+                                                    if let Some(row) = m.row_mut(id) {
+                                                        row.thumbnail = Some(uri.clone());
+                                                    }
+                                                });
+                                                self.rows.with(|map| {
+                                                    if let Some((_, sig)) = map.get(&id) {
+                                                        sig.update(|r| r.thumbnail = Some(uri));
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                            self.imports.with(|tasks| tasks.push(worker));
+                        }
+                    }
+                    return;
                 }
                 Err(error) => self.fail(error.to_string()),
             }
-            self.state
-                .update(|m| m.importing = m.importing.saturating_sub(1));
+            if !scan_cancel.load(Ordering::Relaxed) {
+                self.state
+                    .update(|m| m.importing = m.importing.saturating_sub(1));
+            }
         });
         self.imports.with(|tasks| tasks.push(task));
     }
+
     pub fn pick(self, folder: bool) {
-        if self.state.with(|m| m.dialog || m.settings) {
+        if self.state.with_untracked(|m| m.dialog || m.settings) {
             return;
         }
         self.spawn(async move {
@@ -439,8 +690,9 @@ impl Ui {
             }
         });
     }
+
     pub fn pick_output(self) {
-        if self.locked() {
+        if self.locked_now() {
             return;
         }
         self.spawn(async move {
@@ -463,27 +715,84 @@ impl Ui {
             }
         });
     }
+
     pub fn paste(self) {
-        if self.state.with(|m| m.settings || m.dialog || m.menu_open) {
+        if self
+            .state
+            .with_untracked(|m| m.settings || m.dialog || m.menu_open)
+        {
             return;
         }
-        self.spawn(async move{
-            let files=clipboard_files().await;
-            if !files.is_empty(){self.import_urls(files);return;}
-            if let Some(image)=clipboard_image().await {
-                let opts=self.state.with(|m|m.options().clone()); let serial=self.state.with(|m|m.next_id);
-                match blocking(move||jobs::save_clipboard(&image.url,&opts,unique_millis(),serial)).await {
-                    Ok(Ok(path))=>{self.import(vec![path]);return;},Ok(Err(error))=>{self.fail(error);return;},Err(error)=>{self.fail(error.to_string());return;}
+        self.spawn(async move {
+            let files = clipboard_files().await;
+            if !files.is_empty() {
+                self.import_urls(files);
+                return;
+            }
+            if let Some(image) = clipboard_image().await {
+                let opts = self.state.with_untracked(|m| m.options().clone());
+                let serial = self.state.with_untracked(|m| m.next_id);
+                match blocking(move || {
+                    jobs::save_clipboard(&image.url, &opts, unique_millis(), serial)
+                })
+                .await
+                {
+                    Ok(Ok(path)) => {
+                        self.import(vec![path]);
+                        return;
+                    }
+                    Ok(Err(error)) => {
+                        let locale = self.locale.get_untracked();
+                        self.fail(i18n::clipboard_read_failed(locale, &error));
+                        return;
+                    }
+                    Err(error) => {
+                        let locale = self.locale.get_untracked();
+                        self.fail(i18n::clipboard_read_failed(locale, &error));
+                        return;
+                    }
                 }
             }
-            let text=clipboard_string().await;
-            let paths=text.lines().filter_map(|line|{
-                let line=line.trim().trim_matches('"');let path=if line.starts_with("file:"){jobs::file_url(line)?}else{PathBuf::from(line)};
-                path.exists().then_some(path)
-            }).collect::<Vec<_>>();
-            if paths.is_empty(){self.fail(self.label("未能读取剪贴板图片或文件。图片可能超出 48 MB 限制，或剪贴板不可用。", "Could not read clipboard images or files. The image may exceed 48 MB, or the clipboard is unavailable."));}else{self.import(paths);}
+            let has_image = clipboard_has_image().await;
+            let text = clipboard_string().await;
+            let paths = if text.trim().is_empty() {
+                Vec::new()
+            } else {
+                blocking(move || {
+                    text.lines()
+                        .filter_map(|line| {
+                            let line = line.trim().trim_matches('"');
+                            if line.is_empty() {
+                                return None;
+                            }
+                            let path = if line.starts_with("file:") {
+                                jobs::file_url(line)?
+                            } else {
+                                PathBuf::from(line)
+                            };
+                            path.exists().then_some(path)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default()
+            };
+            if !paths.is_empty() {
+                self.import(paths);
+            } else {
+                let s = i18n::tr(self.locale.get_untracked());
+                self.fail(
+                    if has_image {
+                        s.clipboard_image_too_large
+                    } else {
+                        s.clipboard_empty
+                    }
+                    .into(),
+                );
+            }
         });
     }
+
     pub fn reveal(self, path: Option<PathBuf>) {
         if let Some(path) = path {
             self.spawn(async move {
@@ -493,75 +802,175 @@ impl Ui {
             });
         }
     }
+
     pub fn primary(self, rerun: bool) {
-        let current = self.state.get();
-        if current.dialog || current.settings || current.menu_open || current.importing > 0 {
-            return;
+        enum Action {
+            None,
+            Stop(Arc<AtomicBool>),
+            Reveal(Option<PathBuf>),
+            MissingOutputDir,
+            Run(Vec<ghostie_core::BatchItem>),
         }
-        if current.running {
-            if current
-                .started
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
+
+        let action = self.state.with_untracked(|m| {
+            if m.dialog || m.settings || m.menu_open || m.importing > 0 {
+                return Action::None;
+            }
+            if m.running {
+                if m.started
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
+                {
+                    return Action::Stop(m.cancel.clone());
+                }
+                return Action::None;
+            }
+            if !rerun && (m.all_finished() || (!m.has_pending() && !m.has_retry())) {
+                return Action::Reveal(
+                    m.output()
+                        .or_else(|| m.rows.first().map(|r| r.path.clone())),
+                );
+            }
+            if m.rows.is_empty() {
+                return Action::None;
+            }
+            if m.options().save_mode == ghostie_core::SaveMode::Custom
+                && m.options().custom_directory.trim().is_empty()
             {
-                current.cancel.store(true, Ordering::Relaxed);
+                return Action::MissingOutputDir;
+            }
+            let candidates = m.candidate_items(rerun);
+            if candidates.is_empty() {
+                Action::None
+            } else {
+                Action::Run(candidates)
+            }
+        });
+
+        match action {
+            Action::None => {}
+            Action::Stop(cancel) => {
+                cancel.store(true, Ordering::Relaxed);
                 self.state.update(|m| m.stopping = true);
             }
-            return;
-        }
-        if !rerun && (current.all_finished() || (!current.has_pending() && !current.has_retry())) {
-            self.reveal(
-                current
-                    .output()
-                    .or_else(|| current.rows.first().map(|r| r.path.clone())),
-            );
-            return;
-        }
-        if current.rows.is_empty() {
-            return;
-        }
-        if current.options().save_mode == ghostie_core::SaveMode::Custom
-            && current.options().custom_directory.trim().is_empty()
-        {
-            self.fail(self.label("请先选择输出目录", "Choose an output folder first"));
-            return;
-        }
-        self.state.update(|m| m.dialog = true);
-        self.spawn(async move {
-            let options = self.state.with(|m| m.options().clone());
-            if would_overwrite(&options) && !self.confirm().await {
-                self.state.update(|m| {
-                    m.dialog = false;
-                    restore_safe_suffix(&mut m.config.active_mut().options);
-                    m.changed();
-                    m.widget_epoch += 1;
-                    m.notice(
-                        m.label(
-                            "已取消覆盖；恢复安全后缀",
-                            "Replacement cancelled; safe suffix restored",
-                        ),
-                        false,
-                    );
+            Action::Reveal(target) => self.reveal(target),
+            Action::MissingOutputDir => {
+                let msg = i18n::tr(self.locale.get_untracked()).select_output_dir_first;
+                self.fail(msg.into());
+            }
+            Action::Run(candidates) => {
+                self.state.update(|m| m.dialog = true);
+                self.spawn(async move {
+                    let options = self.state.with_untracked(|m| m.options().clone());
+                    let overwrites = if would_overwrite(&options) {
+                        true
+                    } else {
+                        let check_opts = options.clone();
+                        blocking(move || {
+                            ghostie_core::batch_overwrites_originals(&candidates, &check_opts)
+                        })
+                        .await
+                        .unwrap_or(true)
+                    };
+                    if overwrites && !self.confirm().await {
+                        self.state.update(|m| {
+                            m.dialog = false;
+                            restore_safe_suffix(&mut m.config.active_mut().options);
+                            m.changed();
+                            m.widget_epoch += 1;
+                            let msg = i18n::tr(m.locale()).overwrite_cancelled_notice;
+                            m.notice(msg.into(), false);
+                        });
+                        self.persist(false);
+                        return;
+                    }
+
+                    let mut items = Vec::new();
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let worker_cancel = cancel.clone();
+                    batch(|| {
+                        self.state.update(|m| {
+                            m.dialog = false;
+                            items = m.batch_items(rerun);
+                            m.running = !items.is_empty();
+                            m.stopping = false;
+                            m.started = Some(Instant::now());
+                            m.cancel = cancel;
+                            m.message.clear();
+                        });
+                        for item in &items {
+                            self.sync_row(item.id);
+                        }
+                    });
+                    if items.is_empty() {
+                        return;
+                    }
+
+                    let mut events = jobs::start(items, options, worker_cancel);
+                    while let Some(first) = events.recv().await {
+                        let mut latest_progress: HashMap<u64, f32> = HashMap::new();
+                        let mut terminals: Vec<JobEvent> = Vec::new();
+                        let mut burst_count = 0usize;
+                        let mut collect = |ev: JobEvent| {
+                            burst_count += 1;
+                            match ev {
+                                JobEvent::Progress { id, progress } => {
+                                    latest_progress.insert(id, progress);
+                                }
+                                terminal @ (JobEvent::Finished { id, .. }
+                                | JobEvent::Failed { id, .. }
+                                | JobEvent::Cancelled { id }) => {
+                                    latest_progress.remove(&id);
+                                    terminals.push(terminal);
+                                }
+                            }
+                        };
+                        collect(first);
+                        while let Ok(ev) = events.try_recv() {
+                            collect(ev);
+                        }
+
+                        let has_active_progress = !latest_progress.is_empty();
+                        batch(|| {
+                            let mut updated_rows =
+                                Vec::with_capacity(latest_progress.len() + terminals.len());
+                            self.state.update(|m| {
+                                for (id, progress) in latest_progress {
+                                    if let Some(row) = m.event(JobEvent::Progress { id, progress })
+                                    {
+                                        updated_rows.push(row);
+                                    }
+                                }
+                                for terminal in terminals {
+                                    if let Some(row) = m.event(terminal) {
+                                        updated_rows.push(row);
+                                    }
+                                }
+                            });
+                            self.rows.with(|map| {
+                                for row in updated_rows {
+                                    if let Some((_, sig)) = map.get(&row.id) {
+                                        sig.set(row);
+                                    }
+                                }
+                            });
+                        });
+
+                        if has_active_progress || burst_count > 1 {
+                            timer(Duration::from_millis(16)).await;
+                        }
+                    }
+
+                    batch(|| {
+                        let mut changed_ids = Vec::new();
+                        self.state.update(|m| {
+                            changed_ids = m.disconnected();
+                        });
+                        for id in changed_ids {
+                            self.sync_row(id);
+                        }
+                    });
                 });
-                self.persist(false);
-                return;
             }
-            let mut items = vec![];
-            self.state.update(|m| {
-                m.dialog = false;
-                items = m.batch_items(rerun);
-                m.running = !items.is_empty();
-                m.started = Some(Instant::now());
-                m.cancel = Arc::new(AtomicBool::new(false));
-                m.message.clear();
-            });
-            if items.is_empty() {
-                return;
-            }
-            let mut events = jobs::start(items, options, self.state.with(|m| m.cancel.clone()));
-            while let Some(event) = events.recv().await {
-                self.state.update(|m| m.event(event));
-            }
-            self.state.update(Model::disconnected);
-        });
+        }
     }
 }

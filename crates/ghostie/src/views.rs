@@ -4,10 +4,9 @@ use crate::{
     components::*,
     form::*,
     i18n,
-    icons::icon,
-    icons::theme_icon,
-    model::{Model, Section, Status},
-    palette::palette,
+    icons::{icon, theme_icon},
+    model::{Model, OverwriteRisk, Row, Section, Status},
+    palette::{on_accent, palette},
 };
 use ghostie_core::{
     InterlaceMode, LanguagePreference, OutputFormat, Preset, SaveMode, StripMode, ThemePreference,
@@ -16,59 +15,15 @@ use ghostie_core::{
 use nsh_base::{theme, SelectItem};
 use nsh_core::prelude::*;
 
-fn finished(m: &Model) -> bool {
-    m.all_finished()
-}
-fn processed(m: &Model) -> usize {
-    m.rows
-        .iter()
-        .filter(|r| {
-            matches!(
-                r.status,
-                Status::Done(_) | Status::Failed(_) | Status::Cancelled
-            )
-        })
-        .count()
-}
-fn overall(m: &Model) -> f32 {
-    if m.rows.is_empty() {
-        return 0.0;
-    }
-    m.rows
-        .iter()
-        .map(|r| match r.status {
-            Status::Running(p) => p.clamp(0.0, 0.99),
-            Status::Done(_) | Status::Failed(_) | Status::Cancelled => 1.0,
-            _ => 0.0,
-        })
-        .sum::<f32>()
-        / m.rows.len() as f32
-}
-fn summary(m: &Model) -> (String, Option<String>) {
-    if m.rows.is_empty() {
-        return (i18n::tr(m.locale()).empty_summary.into(), None);
-    }
-    if processed(m) == 0 && !m.running {
-        return (
-            i18n::pending_summary_text(
-                m.locale(),
-                m.rows.len(),
-                m.rows.iter().map(|r| r.original_size).sum(),
-            ),
-            None,
-        );
-    }
-    let (before, after) = m.rows.iter().fold((0, 0), |(a, b), r| match &r.status {
-        Status::Done(o) => (a + o.original_size, b + o.new_size),
-        _ => (a, b),
-    });
-    (
-        i18n::summary_text(m.locale(), processed(m), m.rows.len(), before, after),
-        (before > 0).then(|| i18n::size_change_label(m.locale(), before, after)),
+fn non_png_format(format: OutputFormat) -> bool {
+    matches!(
+        format,
+        OutputFormat::Jpeg | OutputFormat::Webp | OutputFormat::Avif
     )
 }
+
 pub fn root(ui: Ui) -> impl IntoElement {
-    let settings = computed(move || ui.state.with(|m| m.settings));
+    let bind_escape = computed(move || !ui.composing.get() && !ui.menu_open.get());
     view()
         .test_id("ghostie-root")
         .flex_1()
@@ -77,7 +32,7 @@ pub fn root(ui: Ui) -> impl IntoElement {
         .text_color(move || rgb(palette().text))
         .text_size(px(16.0))
         .child(dynamic(move || {
-            if !ui.composing.get() && !ui.state.with(|m| m.menu_open) {
+            if bind_escape.get() {
                 on_key_with(
                     "escape",
                     KeyOptions {
@@ -85,12 +40,12 @@ pub fn root(ui: Ui) -> impl IntoElement {
                         ..Default::default()
                     },
                     move |_| {
-                        if ui.state.with(|m| m.dialog) {
+                        if ui.state.with_untracked(|m| m.dialog) {
                             return;
                         }
-                        if ui.state.with(|m| m.editing_preset.is_some()) {
+                        if ui.state.with_untracked(|m| m.editing_preset.is_some()) {
                             ui.state.update(|m| m.editing_preset = None);
-                        } else if ui.state.with(|m| m.settings) {
+                        } else if ui.state.with_untracked(|m| m.settings) {
                             ui.settings(false);
                         }
                     },
@@ -99,23 +54,25 @@ pub fn root(ui: Ui) -> impl IntoElement {
             view()
         }))
         .child(dynamic(move || {
-            if settings.get() {
+            if ui.settings.get() {
                 settings_sheet(ui).into_element()
             } else {
                 main_window(ui).into_element()
             }
         }))
 }
+
 fn notice(ui: Ui) -> impl IntoElement {
+    let banner = computed(move || ui.state.with(|m| (m.message.clone(), m.error)));
     dynamic(move || {
-        let message = ui.state.with(|m| m.message.clone());
+        let (message, is_error) = banner.get();
         if message.is_empty() {
             view().hidden().into_element()
         } else {
             view()
                 .px(px(18.0))
                 .child(text(message).text_size(px(14.0)).text_color(move || {
-                    rgb(if ui.state.with(|m| m.error) {
+                    rgb(if is_error {
                         palette().danger
                     } else {
                         palette().warn
@@ -125,12 +82,14 @@ fn notice(ui: Ui) -> impl IntoElement {
         }
     })
 }
+
 fn main_window(ui: Ui) -> impl IntoElement {
-    let empty = computed(move || ui.state.with(|m| m.rows.is_empty()));
+    let empty = computed(move || ui.row_ids.with(|ids| ids.is_empty()));
     let show_controls = computed(move || {
         ui.state
-            .with(|m| !m.running && (!finished(m) || m.rows.is_empty()))
+            .with(|m| !m.running && (!m.all_finished() || m.rows.is_empty()))
     });
+    let has_message = computed(move || ui.state.with(|m| !m.message.is_empty()));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -144,6 +103,17 @@ fn main_window(ui: Ui) -> impl IntoElement {
                 .flex_row()
                 .justify_end()
                 .items_center()
+                .gap(px(4.0))
+                .child(
+                    icon_button(
+                        ui,
+                        "open-folder",
+                        "folder-open",
+                        |s| s.add_folder,
+                        move || ui.pick(true),
+                    )
+                    .disabled(move || ui.locked()),
+                )
                 .child(
                     icon_button(
                         ui,
@@ -170,11 +140,7 @@ fn main_window(ui: Ui) -> impl IntoElement {
                             .min_h(move || {
                                 px((window().height.0
                                     - 96.0
-                                    - if ui.state.with(|m| m.message.is_empty()) {
-                                        0.0
-                                    } else {
-                                        22.0
-                                    })
+                                    - if has_message.get() { 22.0 } else { 0.0 })
                                 .max(0.0))
                             })
                             .child(dynamic(move || {
@@ -201,6 +167,7 @@ fn main_window(ui: Ui) -> impl IntoElement {
         )
         .child(footer(ui))
 }
+
 fn drop_zone(ui: Ui) -> impl IntoElement {
     view()
         .test_id("drop-zone")
@@ -237,7 +204,7 @@ fn drop_zone(ui: Ui) -> impl IntoElement {
         .child(
             text(move || {
                 i18n::drop_subtitle(
-                    ui.state.with(|m| m.locale()),
+                    ui.locale.get(),
                     if cfg!(target_os = "macos") {
                         "⌘V"
                     } else {
@@ -254,13 +221,17 @@ fn drop_zone(ui: Ui) -> impl IntoElement {
                 .text_color(move || rgb(palette().muted)),
         )
 }
+
 fn mode_selector(ui: Ui) -> impl IntoElement {
+    let active_id = computed(move || ui.state.with(|m| m.config.active_preset_id.clone()));
     let modified = computed(move || {
         ui.state.with(|m| {
             Preset::reference_options_for_id(&m.config.active().id)
                 .is_some_and(|o| o != *m.options())
         })
     });
+    let custom =
+        computed(move || !["default", "extreme", "web"].contains(&active_id.get().as_str()));
     card()
         .test_id("mode-selector")
         .p(px(12.0))
@@ -284,27 +255,24 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                                 ui,
                                 &format!("mode-{id}"),
                                 move || {
+                                    let locale = ui.locale.get();
                                     ui.state.with(|m| {
                                         m.config
                                             .presets
                                             .iter()
                                             .find(|p| p.id == id)
-                                            .map(|p| p.display_name(m.locale()).to_string())
+                                            .map(|p| p.display_name(locale).to_string())
                                             .unwrap_or_else(|| id.into())
                                     })
                                 },
-                                move || ui.state.with(|m| m.config.active_preset_id == id),
+                                move || active_id.with(|cur| cur == id),
                                 false,
                                 move || ui.switch_preset(id.into()),
                             )
                             .flex_1()
                         }))
                         .child(dynamic(move || {
-                            let custom = ui.state.with(|m| {
-                                !["default", "extreme", "web"]
-                                    .contains(&m.config.active_preset_id.as_str())
-                            });
-                            if custom {
+                            if custom.get() {
                                 view()
                                     .px(px(10.0))
                                     .py(px(6.0))
@@ -312,11 +280,9 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                                     .bg(move || rgb(palette().card))
                                     .child(
                                         text(move || {
+                                            let locale = ui.locale.get();
                                             ui.state.with(|m| {
-                                                m.config
-                                                    .active()
-                                                    .display_name(m.locale())
-                                                    .to_owned()
+                                                m.config.active().display_name(locale).to_owned()
                                             })
                                         })
                                         .text_size(px(14.0))
@@ -336,13 +302,11 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                 .justify_between()
                 .gap(px(8.0))
                 .child(
-                    text(move || {
-                        ui.state.with(|m| match m.config.active_preset_id.as_str() {
-                            "default" => strings(ui).mode_balanced_desc,
-                            "extreme" => strings(ui).mode_smallest_desc,
-                            "web" => strings(ui).mode_web_desc,
-                            _ => strings(ui).mode_custom_desc,
-                        })
+                    text(move || match active_id.get().as_str() {
+                        "default" => strings(ui).mode_balanced_desc,
+                        "extreme" => strings(ui).mode_smallest_desc,
+                        "web" => strings(ui).mode_web_desc,
+                        _ => strings(ui).mode_custom_desc,
                     })
                     .text_size(px(12.0))
                     .text_color(move || rgb(palette().muted))
@@ -382,11 +346,24 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                 })),
         )
 }
+
 fn quick_save(ui: Ui) -> impl IntoElement {
+    let save_line = computed(move || {
+        ui.state
+            .with(|m| i18n::save_summary_line(m.locale(), m.options()))
+    });
+    let risk = computed(move || save_line.with(|(_, r)| *r));
     card()
         .test_id("quick-save-bar")
         .role(AccessibilityRole::Button)
-        .label(move || strings(ui).change_save_settings)
+        .label(move || {
+            let s = strings(ui);
+            let line = save_line.with(|(l, _)| l.clone());
+            format!(
+                "{} {line} · {}",
+                s.save_summary_prefix, s.change_save_settings
+            )
+        })
         .on_press(move || ui.settings(true))
         .hover(|s| s.border_color(rgb(palette().accent)))
         .child(
@@ -395,10 +372,7 @@ fn quick_save(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap(px(8.0))
                 .child(dynamic(move || {
-                    let risk = ui
-                        .state
-                        .with(|m| i18n::save_summary_line(m.locale(), m.options()).1);
-                    if risk {
+                    if risk.get() {
                         icon("triangle-alert", 16.0, |p| p.warn).into_element()
                     } else {
                         icon("folder", 16.0, |p| p.muted).into_element()
@@ -408,15 +382,12 @@ fn quick_save(ui: Ui) -> impl IntoElement {
                     label(ui, |s| s.save_summary_prefix).text_color(move || rgb(palette().muted)),
                 )
                 .child(
-                    text(move || {
-                        ui.state
-                            .with(|m| i18n::save_summary_line(m.locale(), m.options()).0)
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(14.0)),
+                    text(move || save_line.with(|(line, _)| line.clone()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(14.0)),
                 )
                 .child(
                     hint(ui, |s| s.change_save_settings).text_color(move || rgb(palette().accent)),
@@ -424,8 +395,20 @@ fn quick_save(ui: Ui) -> impl IntoElement {
                 .child(icon("chevron-right", 16.0, |p| p.accent)),
         )
 }
+
 fn file_list(ui: Ui) -> impl IntoElement {
-    let running = computed(move || ui.state.with(|m| m.running));
+    let counts = computed(move || ui.state.with(|m| (m.processed_count(), m.rows.len())));
+    let header_title = computed(move || {
+        let locale = ui.locale.get();
+        let running = ui.running.get();
+        let (processed, total) = counts.get();
+        let h = i18n::file_list_header(locale, running, processed, total);
+        SharedString::from(if running {
+            format!("{h} · {}%", (ui.overall.get() * 100.0).floor() as u32)
+        } else {
+            h
+        })
+    });
     view()
         .test_id("file-list")
         .flex_1()
@@ -443,46 +426,48 @@ fn file_list(ui: Ui) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .border_b_1()
                 .border_color(move || rgb(palette().row_line))
                 .child(
-                    text(move || {
-                        ui.state.with(|m| {
-                            let h = i18n::file_list_header(
-                                m.locale(),
-                                m.running,
-                                processed(m),
-                                m.rows.len(),
-                            );
-                            if m.running {
-                                format!("{h} · {}%", (overall(m) * 100.0).floor() as u32)
-                            } else {
-                                h
-                            }
-                        })
-                    })
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM),
+                    text(header_title)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
                     view()
                         .flex_row()
-                        .gap(px(6.0))
+                        .flex_shrink_0()
+                        .gap(px(4.0))
                         .child(
                             button(ui, "add-more", |s| s.add_files, move || ui.pick(false))
                                 .h(px(24.0))
+                                .px(px(8.0))
+                                .gap(px(4.0))
                                 .border(px(0.0))
                                 .child(icon("plus", 16.0, |p| p.muted)),
                         )
                         .child(
+                            button(ui, "add-folder", |s| s.add_folder, move || ui.pick(true))
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .gap(px(4.0))
+                                .border(px(0.0))
+                                .child(icon("folder-open", 16.0, |p| p.muted)),
+                        )
+                        .child(
                             button(ui, "paste", |s| s.paste, move || ui.paste())
                                 .h(px(24.0))
+                                .px(px(8.0))
                                 .border(px(0.0)),
                         ),
                 ),
         )
         .child(dynamic(move || {
-            if running.get() {
+            if ui.running.get() {
                 view()
                     .h(px(6.0))
                     .flex_shrink_0()
@@ -490,7 +475,7 @@ fn file_list(ui: Ui) -> impl IntoElement {
                     .child(
                         view()
                             .h(px(6.0))
-                            .w(move || percentage(ui.state.with(|m| overall(m) * 100.0)))
+                            .w(move || percentage(ui.overall.get() * 100.0))
                             .bg(move || rgb(palette().accent)),
                     )
                     .into_element()
@@ -504,9 +489,15 @@ fn file_list(ui: Ui) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .child(each(
-                    move || ui.state.with(|m| m.rows.clone()),
-                    |r| r.id,
-                    move |r, _| file_row(ui, r),
+                    ui.row_ids,
+                    |id| *id,
+                    move |id, _| {
+                        let row_id = id.get_untracked();
+                        match ui.row_signal(row_id) {
+                            Some(row) => file_row(ui, row_id, row).into_element(),
+                            None => view().hidden().into_element(),
+                        }
+                    },
                 )),
         )
         .child(
@@ -518,9 +509,47 @@ fn file_list(ui: Ui) -> impl IntoElement {
                 .child(hint(ui, |s| s.drop_more_hint)),
         )
 }
-fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
-    let id = row.get().id;
-    let terminal = computed(move || matches!(row.get().status, Status::Done(_)));
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowIcon {
+    Blank,
+    Spin,
+    Check,
+    Alert,
+}
+
+fn file_row(ui: Ui, id: u64, row: ReadSignal<Row>) -> impl IntoElement {
+    let terminal = computed(move || row.with(|r| matches!(r.status, Status::Done(_))));
+    let row_running = computed(move || row.with(|r| matches!(r.status, Status::Running(_))));
+    let row_failed = computed(move || row.with(|r| matches!(r.status, Status::Failed(_))));
+    let thumb = computed(move || {
+        row.with(|r| {
+            (
+                r.thumbnail.clone(),
+                if r.format.is_empty() {
+                    "IMG".into()
+                } else {
+                    r.format.chars().take(3).collect::<String>()
+                },
+            )
+        })
+    });
+    let icon_state = computed(move || {
+        row.with(|r| match &r.status {
+            Status::Done(o) if !o.kept_original => RowIcon::Check,
+            Status::Failed(_) => RowIcon::Alert,
+            Status::Running(_) => RowIcon::Spin,
+            _ => RowIcon::Blank,
+        })
+    });
+    let file_name = row.with_untracked(|r| {
+        r.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+
     view()
         .test_id(&format!("file-row-{id}"))
         .px(px(12.0))
@@ -529,7 +558,7 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
         .border_b_1()
         .border_color(move || rgb(palette().row_line))
         .bg(move || {
-            rgb(if matches!(row.get().status, Status::Running(_)) {
+            rgb(if row_running.get() {
                 palette().accent_soft
             } else {
                 palette().card
@@ -541,8 +570,8 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                 .gap(px(10.0))
                 .items_center()
                 .child(dynamic(move || {
-                    let r = row.get();
-                    match r.thumbnail {
+                    let (uri, badge_text) = thumb.get();
+                    match uri {
                         Some(uri) => image(uri)
                             .w(px(36.0))
                             .h(px(36.0))
@@ -556,13 +585,9 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                             .items_center()
                             .justify_center()
                             .child(
-                                text(if r.format.is_empty() {
-                                    "IMG".into()
-                                } else {
-                                    r.format.chars().take(3).collect::<String>()
-                                })
-                                .text_size(px(12.0))
-                                .text_color(move || rgb(palette().text)),
+                                text(badge_text)
+                                    .text_size(px(12.0))
+                                    .text_color(move || rgb(palette().text)),
                             )
                             .into_element(),
                     }
@@ -571,37 +596,28 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
+                        .child(text(file_name).text_size(px(14.0)).truncate())
                         .child(
                             text(move || {
-                                row.get()
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned()
-                            })
-                            .text_size(px(14.0))
-                            .truncate(),
-                        )
-                        .child(
-                            text(move || {
-                                let r = row.get();
-                                let dims = r
-                                    .dimensions
-                                    .map(|(w, h)| format!("{w}×{h}"))
-                                    .unwrap_or_else(|| {
-                                        if r.format.is_empty() {
-                                            strings(ui).reading_dims.into()
-                                        } else {
-                                            r.format
-                                        }
-                                    });
-                                let size = if r.original_size > 0 {
-                                    ghostie_core::format_bytes(r.original_size)
-                                } else {
-                                    "…".into()
-                                };
-                                i18n::row_meta_line(ui.state.with(|m| m.locale()), &dims, &size)
+                                let locale = ui.locale.get();
+                                row.with(|r| {
+                                    let dims = r
+                                        .dimensions
+                                        .map(|(w, h)| format!("{w}×{h}"))
+                                        .unwrap_or_else(|| {
+                                            if r.format.is_empty() {
+                                                i18n::tr(locale).reading_dims.into()
+                                            } else {
+                                                r.format.clone()
+                                            }
+                                        });
+                                    let size = if r.original_size > 0 {
+                                        ghostie_core::format_bytes(r.original_size)
+                                    } else {
+                                        "…".into()
+                                    };
+                                    i18n::row_meta_line(locale, &dims, &size)
+                                })
                             })
                             .text_size(px(12.0))
                             .text_color(move || rgb(palette().muted)),
@@ -614,13 +630,13 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                         .max_w(relative(0.5))
                         .child(
                             text(move || {
-                                let r = row.get();
-                                match r.status {
-                                    Status::Probing => strings(ui).status_probing.into(),
-                                    Status::Pending => strings(ui).status_pending.into(),
+                                let s = strings(ui);
+                                row.with(|r| match &r.status {
+                                    Status::Probing => s.status_probing.into(),
+                                    Status::Pending => s.status_pending.into(),
                                     Status::Running(p) => format!(
                                         "{} {}%",
-                                        strings(ui).status_running,
+                                        s.status_running,
                                         (p.clamp(0.0, 0.99) * 100.0).floor() as u32
                                     ),
                                     Status::Done(o) => format!(
@@ -628,37 +644,41 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                                         ghostie_core::format_bytes(o.original_size),
                                         ghostie_core::format_bytes(o.new_size)
                                     ),
-                                    Status::Failed(_) => strings(ui).status_failed.into(),
-                                    Status::Cancelled => strings(ui).status_cancelled.into(),
-                                }
+                                    Status::Failed(_) => s.status_failed.into(),
+                                    Status::Cancelled => s.status_cancelled.into(),
+                                })
                             })
                             .text_size(px(14.0))
                             .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
-                            text(move || match row.get().status {
-                                Status::Failed(e) => e,
-                                Status::Done(o) => match o.action {
-                                    ghostie_core::OutcomeAction::Copied => {
-                                        strings(ui).status_copied.into()
-                                    }
-                                    ghostie_core::OutcomeAction::NotSmallerCopied => {
-                                        strings(ui).status_not_smaller_copied.into()
-                                    }
-                                    ghostie_core::OutcomeAction::NotSmallerUntouched => {
-                                        strings(ui).status_not_smaller_untouched.into()
-                                    }
-                                    _ => i18n::size_change_label(
-                                        ui.state.with(|m| m.locale()),
-                                        o.original_size,
-                                        o.new_size,
-                                    ),
-                                },
-                                _ => String::new(),
+                            text(move || {
+                                let locale = ui.locale.get();
+                                let s = i18n::tr(locale);
+                                row.with(|r| match &r.status {
+                                    Status::Failed(e) => e.clone(),
+                                    Status::Done(o) => match o.action {
+                                        ghostie_core::OutcomeAction::Copied => {
+                                            s.status_copied.into()
+                                        }
+                                        ghostie_core::OutcomeAction::NotSmallerCopied => {
+                                            s.status_not_smaller_copied.into()
+                                        }
+                                        ghostie_core::OutcomeAction::NotSmallerUntouched => {
+                                            s.status_not_smaller_untouched.into()
+                                        }
+                                        _ => i18n::size_change_label(
+                                            locale,
+                                            o.original_size,
+                                            o.new_size,
+                                        ),
+                                    },
+                                    _ => String::new(),
+                                })
                             })
                             .text_size(px(12.0))
                             .text_color(move || {
-                                rgb(if matches!(row.get().status, Status::Failed(_)) {
+                                rgb(if row_failed.get() {
                                     palette().danger
                                 } else if terminal.get() {
                                     palette().accent
@@ -674,9 +694,13 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                             ui,
                             &format!("reveal-{id}"),
                             "folder-open",
-                            move |_| i18n::reveal_label(ui.state.with(|m| m.locale())),
+                            move |_| i18n::reveal_label(ui.locale.get()),
                             move || {
-                                if let Status::Done(o) = row.get().status {
+                                if let Some(Row {
+                                    status: Status::Done(o),
+                                    ..
+                                }) = row.try_get()
+                                {
                                     ui.reveal(Some(o.output));
                                 }
                             },
@@ -686,18 +710,16 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                         view().hidden().into_element()
                     }
                 }))
-                .child(dynamic(move || match row.get().status {
-                    Status::Done(o) if !o.kept_original => {
-                        icon("circle-check", 16.0, |p| p.accent).into_element()
-                    }
-                    Status::Failed(_) => icon("circle-alert", 16.0, |p| p.danger).into_element(),
-                    Status::Running(_) => icon("loader-circle", 16.0, |p| p.accent)
+                .child(dynamic(move || match icon_state.get() {
+                    RowIcon::Check => icon("circle-check", 16.0, |p| p.accent).into_element(),
+                    RowIcon::Alert => icon("circle-alert", 16.0, |p| p.danger).into_element(),
+                    RowIcon::Spin => icon("loader-circle", 16.0, |p| p.accent)
                         .animate_spin()
                         .into_element(),
-                    _ => view().w(px(16.0)).into_element(),
+                    RowIcon::Blank => view().w(px(16.0)).into_element(),
                 }))
                 .child(dynamic(move || {
-                    if ui.state.with(|m| m.running) {
+                    if ui.running.get() {
                         view().hidden().into_element()
                     } else {
                         icon_button(
@@ -712,7 +734,7 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                 })),
         )
         .child(dynamic(move || {
-            if let Status::Running(p) = row.get().status {
+            if row_running.get() {
                 view()
                     .ml(px(46.0))
                     .h(px(4.0))
@@ -721,7 +743,13 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
                     .child(
                         view()
                             .h(px(4.0))
-                            .w(percentage(p.clamp(0.0, 0.99) * 100.0))
+                            .w(move || {
+                                let p = row.with(|r| match r.status {
+                                    Status::Running(p) => p.clamp(0.0, 0.99),
+                                    _ => 0.0,
+                                });
+                                percentage(p * 100.0)
+                            })
                             .bg(move || rgb(palette().accent)),
                     )
                     .into_element()
@@ -730,9 +758,34 @@ fn file_row(ui: Ui, row: ReadSignal<crate::model::Row>) -> impl IntoElement {
             }
         }))
 }
+
 fn footer(ui: Ui) -> impl IntoElement {
-    let done = computed(move || ui.state.with(finished));
-    let nonempty = computed(move || ui.state.with(|m| !m.rows.is_empty()));
+    let done = computed(move || ui.state.with(Model::all_finished));
+    let nonempty = computed(move || !ui.row_ids.with(|ids| ids.is_empty()));
+    let partial_reveal = computed(move || {
+        !done.get()
+            && ui
+                .state
+                .with(|m| m.rows.iter().any(|r| matches!(r.status, Status::Done(_))))
+    });
+    let primary_disabled = computed(move || {
+        ui.state
+            .with(|m| m.rows.is_empty() || m.importing > 0 || m.dialog || m.stopping)
+    });
+    let primary_label = computed(move || {
+        let locale = ui.locale.get();
+        SharedString::from(ui.state.with(|m| {
+            if m.running {
+                i18n::stop_with_progress(locale, m.processed_count(), m.rows.len())
+            } else if m.all_finished() {
+                i18n::reveal_label(locale).into()
+            } else {
+                i18n::start_compress_with_count(locale, m.actionable_count())
+            }
+        }))
+    });
+    let summary_pct = computed(move || ui.summary.with(|(_, pct)| pct.clone()));
+
     view()
         .test_id("main-footer")
         .h(px(64.0))
@@ -752,28 +805,24 @@ fn footer(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    text(move || ui.state.with(|m| summary(m).0))
+                    text(move || ui.summary.with(|(line, _)| line.clone()))
                         .text_size(px(14.0))
                         .truncate()
                         .text_color(move || rgb(palette().muted)),
                 )
-                .child(dynamic(move || {
-                    let pct = ui.state.with(|m| summary(m).1);
-                    if let Some(pct) = pct {
-                        view()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded_full()
-                            .bg(move || rgb(palette().accent_soft))
-                            .child(
-                                text(pct)
-                                    .text_size(px(12.0))
-                                    .text_color(move || rgb(palette().accent)),
-                            )
-                            .into_element()
-                    } else {
-                        view().hidden().into_element()
-                    }
+                .child(dynamic(move || match summary_pct.get() {
+                    Some(pct) => view()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .bg(move || rgb(palette().accent_soft))
+                        .child(
+                            text(pct)
+                                .text_size(px(12.0))
+                                .text_color(move || rgb(palette().accent)),
+                        )
+                        .into_element(),
+                    None => view().hidden().into_element(),
                 })),
         )
         .child(
@@ -782,17 +831,13 @@ fn footer(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap(px(6.0))
                 .child(dynamic(move || {
-                    if !done.get()
-                        && ui
-                            .state
-                            .with(|m| m.rows.iter().any(|r| matches!(r.status, Status::Done(_))))
-                    {
+                    if partial_reveal.get() {
                         icon_button(
                             ui,
                             "reveal-output",
                             "folder-open",
-                            move |_| i18n::reveal_label(ui.state.with(|m| m.locale())),
-                            move || ui.reveal(ui.state.with(|m| m.output())),
+                            move |_| i18n::reveal_label(ui.locale.get()),
+                            move || ui.reveal(ui.state.with_untracked(|m| m.output())),
                         )
                         .into_element()
                     } else {
@@ -816,7 +861,7 @@ fn footer(ui: Ui) -> impl IntoElement {
                 .child(dynamic(move || {
                     if nonempty.get() {
                         icon_button(ui, "clear", "trash", |s| s.clear, move || ui.clear())
-                            .disabled(move || ui.state.with(|m| m.running))
+                            .disabled(move || ui.locked())
                             .into_element()
                     } else {
                         view().hidden().into_element()
@@ -826,15 +871,13 @@ fn footer(ui: Ui) -> impl IntoElement {
                     nsh_base::button()
                         .identified("primary-go")
                         .hover(move |s| {
-                            s.bg(rgb(ui.state.with(|m| {
-                                if m.rows.is_empty() {
-                                    palette().primary_disabled_bg
-                                } else if m.running {
-                                    palette().border
-                                } else {
-                                    palette().accent_hover
-                                }
-                            })))
+                            s.bg(rgb(if !nonempty.get() {
+                                palette().primary_disabled_bg
+                            } else if ui.running.get() {
+                                palette().border
+                            } else {
+                                palette().accent_hover
+                            }))
                         })
                         .min_w(px(184.0))
                         .h(px(40.0))
@@ -844,84 +887,50 @@ fn footer(ui: Ui) -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .gap(px(8.0))
-                        .disabled(move || {
-                            ui.state.with(|m| {
-                                m.rows.is_empty() || m.importing > 0 || m.dialog || m.stopping
-                            })
-                        })
+                        .disabled(primary_disabled)
                         .bg(move || {
-                            rgb(ui.state.with(|m| {
-                                if m.rows.is_empty() {
-                                    palette().primary_disabled_bg
-                                } else if m.running {
-                                    palette().track
-                                } else {
-                                    palette().accent
-                                }
-                            }))
+                            rgb(if !nonempty.get() {
+                                palette().primary_disabled_bg
+                            } else if ui.running.get() {
+                                palette().track
+                            } else {
+                                palette().accent
+                            })
                         })
                         .on_press(move || ui.primary(false))
                         .child(dynamic(move || {
-                            if ui.state.with(|m| m.running) {
+                            if ui.running.get() {
                                 icon("square", 16.0, |p| p.text).into_element()
                             } else if done.get() {
-                                icon("folder-open", 16.0, |_| crate::palette::on_accent())
-                                    .into_element()
-                            } else if ui.state.with(|m| m.rows.is_empty()) {
+                                icon("folder-open", 16.0, |_| on_accent()).into_element()
+                            } else if !nonempty.get() {
                                 icon("play", 16.0, |p| p.primary_disabled_text).into_element()
                             } else {
-                                icon("play", 16.0, |_| crate::palette::on_accent()).into_element()
+                                icon("play", 16.0, |_| on_accent()).into_element()
                             }
                         }))
                         .child(
-                            text(move || {
-                                ui.state.with(|m| {
-                                    if m.running {
-                                        i18n::stop_with_progress(
-                                            m.locale(),
-                                            processed(m),
-                                            m.rows.len(),
-                                        )
-                                    } else if finished(m) {
-                                        i18n::reveal_label(m.locale()).into()
-                                    } else {
-                                        i18n::start_compress_with_count(
-                                            m.locale(),
-                                            m.rows
-                                                .iter()
-                                                .filter(|r| {
-                                                    matches!(
-                                                        r.status,
-                                                        Status::Pending
-                                                            | Status::Probing
-                                                            | Status::Cancelled
-                                                            | Status::Failed(_)
-                                                    )
-                                                })
-                                                .count(),
-                                        )
-                                    }
-                                })
-                            })
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || {
-                                rgb(ui.state.with(|m| {
-                                    if m.rows.is_empty() {
+                            text(primary_label)
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    rgb(if !nonempty.get() {
                                         palette().primary_disabled_text
-                                    } else if m.running {
+                                    } else if ui.running.get() {
                                         palette().text
                                     } else {
-                                        crate::palette::on_accent()
-                                    }
-                                }))
-                            }),
+                                        on_accent()
+                                    })
+                                }),
                         ),
                 ),
         )
 }
+
 fn reset_active(ui: Ui) {
-    let id = ui.state.with(|m| m.config.active_preset_id.clone());
+    let id = ui
+        .state
+        .with_untracked(|m| m.config.active_preset_id.clone());
     ui.state.update(|m| {
         m.reset(&id);
         m.widget_epoch += 1;
@@ -963,6 +972,7 @@ fn settings_sheet(ui: Ui) -> impl IntoElement {
                 }))
         }))
 }
+
 /// The sheet header: its title and close button, then the two categories as
 /// tabs. The selected tab is marked by its own surface, not an underline.
 fn settings_header(ui: Ui) -> impl IntoElement {
@@ -1019,8 +1029,9 @@ fn settings_header(ui: Ui) -> impl IntoElement {
                 )),
         )
 }
+
 fn settings_tab(ui: Ui, value: Section, id: &'static str, pick: Pick) -> impl IntoElement {
-    let selected = move || ui.state.with(|m| m.section == value);
+    let selected = computed(move || ui.state.with(|m| m.section == value));
     nsh_base::tab()
         .identified(id)
         .selected(selected)
@@ -1035,7 +1046,7 @@ fn settings_tab(ui: Ui, value: Section, id: &'static str, pick: Pick) -> impl In
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
-                    if selected() {
+                    if selected.get() {
                         theme().card_foreground
                     } else {
                         theme().muted_foreground
@@ -1043,15 +1054,18 @@ fn settings_tab(ui: Ui, value: Section, id: &'static str, pick: Pick) -> impl In
                 }),
         )
 }
+
 fn compression(ui: Ui) -> impl IntoElement {
+    let non_png = computed(move || ui.state.with(|m| non_png_format(m.options().output_format)));
     view()
         .gap_6()
         .child(preset_section(ui))
-        .child(compress_section(ui))
+        .child(compress_section(ui, non_png))
         .child(resize_section(ui))
         .child(output_section(ui))
-        .child(advanced_section(ui))
+        .child(advanced_section(ui, non_png))
 }
+
 /// The active preset is a choice from a list, so it is a select. Creating,
 /// renaming, restoring and deleting are secondary commands of that preset,
 /// so they live in one visible menu beside it.
@@ -1086,17 +1100,19 @@ fn preset_section(ui: Ui) -> impl IntoElement {
             ),
         )
 }
+
 fn preset_select(ui: Ui) -> impl IntoElement {
     select(
         ui,
         "preset-select",
         |s| s.active_preset_label,
         move || {
+            let locale = ui.locale.get();
             ui.state.with(|m| {
                 m.config
                     .presets
                     .iter()
-                    .map(|p| SelectItem::new(p.id.clone(), p.display_name(m.locale()).to_owned()))
+                    .map(|p| SelectItem::new(p.id.clone(), p.display_name(locale).to_owned()))
                     .collect()
             })
         },
@@ -1104,6 +1120,7 @@ fn preset_select(ui: Ui) -> impl IntoElement {
         move |id| ui.switch_preset(id),
     )
 }
+
 fn preset_menu(ui: Ui) -> impl IntoElement {
     let builtin = move || ui.state.with(|m| m.config.active().builtin);
     let pristine = move || {
@@ -1143,7 +1160,9 @@ fn preset_menu(ui: Ui) -> impl IntoElement {
             |s| s.edit_preset_tooltip,
             move || ui.locked() || builtin(),
             move || {
-                let id = ui.state.with(|m| m.config.active_preset_id.clone());
+                let id = ui
+                    .state
+                    .with_untracked(|m| m.config.active_preset_id.clone());
                 ui.begin_rename(id);
             },
         ))
@@ -1163,6 +1182,7 @@ fn preset_menu(ui: Ui) -> impl IntoElement {
             move || ui.delete_active_preset(),
         ))
 }
+
 fn rename_input(ui: Ui) -> impl IntoElement {
     let reference = element_ref();
     ui.spawn(async move {
@@ -1190,30 +1210,28 @@ fn rename_input(ui: Ui) -> impl IntoElement {
         .on_submit(move |_: &str| ui.commit_rename())
         .on_blur(move || {
             ui.composing.set(false);
-            if ui.state.with(|m| m.editing_preset == id) {
+            if ui.state.with_untracked(|m| m.editing_preset == id) {
                 ui.commit_rename();
             }
         })
 }
+
 /// Format first, because it decides whether a quality applies at all.
-fn compress_section(ui: Ui) -> impl IntoElement {
-    let format = computed(move || ui.state.with(|m| m.options().output_format));
+fn compress_section(ui: Ui, non_png: Memo<bool>) -> impl IntoElement {
     section(ui, |s| s.section_compression).child(
         group()
             .child(format_row(ui))
             .child(dynamic(move || {
-                if matches!(
-                    format.get(),
-                    OutputFormat::Jpeg | OutputFormat::Webp | OutputFormat::Avif
-                ) {
+                if non_png.get() {
                     quality_row(ui).into_element()
                 } else {
                     view().hidden().into_element()
                 }
             }))
-            .child(level_row(ui)),
+            .child(level_row(ui, non_png)),
     )
 }
+
 fn format_row(ui: Ui) -> impl IntoElement {
     row(false)
         .test_id("format-card")
@@ -1228,13 +1246,12 @@ fn format_row(ui: Ui) -> impl IntoElement {
             "output-format",
             |s| s.output_format_title,
             move || {
-                ui.state.with(|m| {
-                    OutputFormat::all()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, f)| SelectItem::new(i.to_string(), f.label_in(m.locale())))
-                        .collect()
-                })
+                let locale = ui.locale.get();
+                OutputFormat::all()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| SelectItem::new(i.to_string(), f.label_in(locale)))
+                    .collect()
             },
             move || {
                 ui.state.with(|m| {
@@ -1257,27 +1274,29 @@ fn format_row(ui: Ui) -> impl IntoElement {
             },
         ))
 }
+
 /// The words around a slider: its title, its help, and what each end means.
 struct SliderCopy {
     title: Pick,
     help: Pick,
-    tag: Pick,
     low: Pick,
     high: Pick,
 }
+
 /// Title, tag and figure on one line, the rail under them, and what each end
 /// of the rail means. The figure is tabular so it holds still while dragging.
 fn slider_row(
     ui: Ui,
     id: &'static str,
     copy: SliderCopy,
+    tag: impl Fn() -> String + 'static,
+    dimmed: impl Fn() -> bool + Copy + 'static,
     value: impl Fn() -> String + 'static,
     rail_control: impl IntoElement,
 ) -> View {
     let SliderCopy {
         title,
         help,
-        tag,
         low,
         high,
     } = copy;
@@ -1301,17 +1320,29 @@ fn slider_row(
                                 text(move || title(strings(ui)))
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().card_foreground),
+                                    .text_color(move || {
+                                        if dimmed() {
+                                            theme().muted_foreground
+                                        } else {
+                                            theme().card_foreground
+                                        }
+                                    }),
                             ),
                         )
-                        .child(badge(move || tag(strings(ui)).into())),
+                        .child(badge(tag)),
                 )
                 .child(
                     text(value)
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .tabular_nums()
-                        .text_color(move || theme().card_foreground),
+                        .text_color(move || {
+                            if dimmed() {
+                                theme().muted_foreground
+                            } else {
+                                theme().card_foreground
+                            }
+                        }),
                 ),
         )
         .child(rail_control)
@@ -1323,6 +1354,7 @@ fn slider_row(
                 .child(description(move || high(strings(ui)).into())),
         )
 }
+
 fn quality(ui: &ghostie_core::OptimizeOptions) -> u8 {
     match ui.output_format {
         OutputFormat::Jpeg => ui.jpeg_quality,
@@ -1331,6 +1363,7 @@ fn quality(ui: &ghostie_core::OptimizeOptions) -> u8 {
         _ => 0,
     }
 }
+
 fn quality_row(ui: Ui) -> impl IntoElement {
     slider_row(
         ui,
@@ -1338,10 +1371,11 @@ fn quality_row(ui: Ui) -> impl IntoElement {
         SliderCopy {
             title: |s| s.quality_title,
             help: |s| s.quality_help,
-            tag: |s| s.quality_lossy_badge,
             low: |s| s.quality_small,
             high: |s| s.quality_sharp,
         },
+        move || strings(ui).quality_lossy_badge.into(),
+        || false,
         move || ui.state.with(|m| quality(m.options()).to_string()),
         rail(
             ui,
@@ -1358,28 +1392,40 @@ fn quality_row(ui: Ui) -> impl IntoElement {
         ),
     )
 }
-fn level_row(ui: Ui) -> impl IntoElement {
+
+fn level_row(ui: Ui, non_png: Memo<bool>) -> impl IntoElement {
     slider_row(
         ui,
         "level-card",
         SliderCopy {
             title: |s| s.compression_level_title,
             help: |s| s.compression_level_help,
-            tag: |s| s.compression_level_subtitle,
             low: |s| s.level_fast,
             high: |s| s.level_smallest,
         },
+        move || {
+            let s = strings(ui);
+            if non_png.get() {
+                s.png_only_badge
+            } else {
+                s.compression_level_subtitle
+            }
+            .into()
+        },
+        move || non_png.get(),
         move || ui.state.with(|m| m.options().compression_level.to_string()),
-        rail(
+        rail_with(
             ui,
             "png-level",
             |s| s.compression_level_title,
             6.0,
+            move || non_png.get(),
             |o| o.compression_level,
             |o, v| o.compression_level = v,
         ),
     )
 }
+
 fn resize_section(ui: Ui) -> impl IntoElement {
     section(ui, |s| s.section_size).child(
         group().child(
@@ -1388,14 +1434,15 @@ fn resize_section(ui: Ui) -> impl IntoElement {
                 .child(
                     label_block(ui, |s| s.resize_title, Some(|s| s.resize_help)).child(
                         description(move || {
+                            let s = strings(ui);
                             ui.state.with(|m| {
                                 let o = m.options();
                                 if o.resize_width == 0 && o.resize_height == 0 {
-                                    strings(ui).resize_hint_both_zero
+                                    s.resize_hint_both_zero
                                 } else if o.resize_width == 0 || o.resize_height == 0 {
-                                    strings(ui).resize_hint_one_side
+                                    s.resize_hint_one_side
                                 } else {
-                                    strings(ui).resize_hint_exact
+                                    s.resize_hint_exact
                                 }
                                 .into()
                             })
@@ -1420,27 +1467,26 @@ fn resize_section(ui: Ui) -> impl IntoElement {
         ),
     )
 }
+
 fn output_section(ui: Ui) -> impl IntoElement {
     let custom = computed(move || ui.state.with(|m| m.options().save_mode == SaveMode::Custom));
-    let overwrites = computed(move || {
-        ui.state
-            .with(|m| crate::model::would_overwrite(m.options()))
-    });
+    let risk = computed(move || ui.state.with(|m| crate::model::overwrite_risk(m.options())));
     view()
         .test_id("save-card")
         .gap_2()
         .child(
             section_header(ui, |s| s.section_output).child(
                 text(move || {
-                    if overwrites.get() {
-                        strings(ui).overwrites_original
-                    } else {
-                        strings(ui).saves_new_file
+                    let s = strings(ui);
+                    match risk.get() {
+                        OverwriteRisk::All => s.overwrites_original,
+                        OverwriteRisk::SameFormat => s.overwrites_same_format,
+                        OverwriteRisk::None => s.saves_new_file,
                     }
                 })
                 .text_xs()
                 .text_color(move || {
-                    if overwrites.get() {
+                    if risk.get() != OverwriteRisk::None {
                         theme().color("warning").unwrap_or(theme().destructive)
                     } else {
                         theme().muted_foreground
@@ -1462,9 +1508,10 @@ fn output_section(ui: Ui) -> impl IntoElement {
                             "save-mode",
                             |s| s.save_into_title,
                             move || {
+                                let s = strings(ui);
                                 vec![
-                                    SelectItem::new("original", strings(ui).save_original_mode),
-                                    SelectItem::new("custom", strings(ui).save_custom_mode),
+                                    SelectItem::new("original", s.save_original_mode),
+                                    SelectItem::new("custom", s.save_custom_mode),
                                 ]
                             },
                             move || if custom.get() { "custom" } else { "original" }.into(),
@@ -1501,6 +1548,7 @@ fn output_section(ui: Ui) -> impl IntoElement {
                 .child(name_row(ui, true)),
         )
 }
+
 /// The subfolder and suffix rows. Each previews the name it produces, so the
 /// effect reads before any image is compressed.
 fn name_row(ui: Ui, suffix: bool) -> impl IntoElement {
@@ -1566,8 +1614,9 @@ fn name_row(ui: Ui, suffix: bool) -> impl IntoElement {
                 .child(switch(ui, id, title, get, set)),
         )
 }
+
 /// Advanced options stay folded: a disclosure row opens them in place.
-fn advanced_section(ui: Ui) -> impl IntoElement {
+fn advanced_section(ui: Ui, non_png: Memo<bool>) -> impl IntoElement {
     let expanded = computed(move || ui.state.with(|m| m.advanced));
     group()
         .test_id("advanced-card")
@@ -1600,12 +1649,13 @@ fn advanced_section(ui: Ui) -> impl IntoElement {
         )
         .child(dynamic(move || {
             if expanded.get() {
-                advanced_rows(ui).into_element()
+                advanced_rows(ui, non_png).into_element()
             } else {
                 view().hidden().into_element()
             }
         }))
 }
+
 fn toggle_row(
     ui: Ui,
     id: &'static str,
@@ -1618,7 +1668,36 @@ fn toggle_row(
         .child(described(ui, title, desc, Some(help)))
         .child(switch(ui, id, title, get, set))
 }
-fn advanced_rows(ui: Ui) -> impl IntoElement {
+
+fn png_toggle_row(
+    ui: Ui,
+    id: &'static str,
+    copy: [Pick; 3],
+    non_png: Memo<bool>,
+    active_badge: Option<Pick>,
+    get: fn(&ghostie_core::OptimizeOptions) -> bool,
+    set: fn(&mut ghostie_core::OptimizeOptions, bool),
+) -> View {
+    let [title, desc, help] = copy;
+    row(true)
+        .child(described_with_badge(
+            ui,
+            title,
+            desc,
+            Some(help),
+            move || {
+                let s = strings(ui);
+                if non_png.get() {
+                    Some(s.png_only_badge.into())
+                } else {
+                    active_badge.map(|b| b(s).into())
+                }
+            },
+        ))
+        .child(switch_with(ui, id, title, move || non_png.get(), get, set))
+}
+
+fn advanced_rows(ui: Ui, non_png: Memo<bool>) -> impl IntoElement {
     view()
         .child(
             row(true)
@@ -1633,15 +1712,12 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                     "strip",
                     |s| s.strip_title,
                     move || {
-                        ui.state.with(|m| {
-                            StripMode::all()
-                                .iter()
-                                .enumerate()
-                                .map(|(i, mode)| {
-                                    SelectItem::new(i.to_string(), mode.label_in(m.locale()))
-                                })
-                                .collect()
-                        })
+                        let locale = ui.locale.get();
+                        StripMode::all()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, mode)| SelectItem::new(i.to_string(), mode.label_in(locale)))
+                            .collect()
                     },
                     move || {
                         ui.state.with(|m| {
@@ -1664,7 +1740,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                     },
                 )),
         )
-        .child(toggle_row(
+        .child(png_toggle_row(
             ui,
             "interlace",
             [
@@ -1672,6 +1748,8 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 |s| s.interlace_desc,
                 |s| s.interlace_help,
             ],
+            non_png,
+            None,
             |o| o.interlace == InterlaceMode::Adam7,
             |o, v| {
                 o.interlace = if v {
@@ -1681,17 +1759,21 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 }
             },
         ))
-        .child(toggle_row(
+        .child(png_toggle_row(
             ui,
             "zopfli",
             [|s| s.zopfli_title, |s| s.zopfli_desc, |s| s.zopfli_help],
+            non_png,
+            Some(|s| s.zopfli_slow_badge),
             |o| o.zopfli,
             |o, v| o.zopfli = v,
         ))
-        .child(toggle_row(
+        .child(png_toggle_row(
             ui,
             "optimize-alpha",
             [|s| s.alpha_title, |s| s.alpha_desc, |s| s.alpha_help],
+            non_png,
+            None,
             |o| o.optimize_alpha,
             |o, v| o.optimize_alpha = v,
         ))
@@ -1748,6 +1830,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                     "threads",
                     |s| s.threads_title,
                     move || {
+                        let locale = ui.locale.get();
                         std::iter::once(ThreadSetting::Auto)
                             .chain([1, 2, 4, 8, 12, 16].into_iter().map(ThreadSetting::Fixed))
                             .map(|t| {
@@ -1756,7 +1839,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                                         ThreadSetting::Auto => "0".into(),
                                         ThreadSetting::Fixed(n) => n.to_string(),
                                     },
-                                    t.label_in(ui.state.with(|m| m.locale())),
+                                    t.label_in(locale),
                                 )
                             })
                             .collect()
@@ -1784,6 +1867,7 @@ fn advanced_rows(ui: Ui) -> impl IntoElement {
                 )),
         )
 }
+
 fn general(ui: Ui) -> impl IntoElement {
     view()
         .gap_2()

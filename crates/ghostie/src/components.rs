@@ -3,13 +3,13 @@ use crate::{
     bindings::Ui,
     i18n::{tr, UiStrings},
     icons::icon,
-    palette::palette,
+    palette::{on_accent, palette},
 };
 use nsh_base::ButtonElement;
 use nsh_core::prelude::*;
 
 pub fn strings(ui: Ui) -> &'static UiStrings {
-    tr(ui.state.with(|m| m.locale()))
+    tr(ui.locale.get())
 }
 pub fn card() -> View {
     view()
@@ -85,7 +85,7 @@ pub fn icon_button(
         .rounded(px(6.0))
         .items_center()
         .justify_center()
-        .disabled(move || ui.state.with(|m| m.dialog))
+        .disabled(move || ui.dialog.get())
         .hover(|s| s.bg(rgb(palette().track)))
         .focus(|s| s.bg(rgb(palette().accent_soft)))
         .disabled_style(|s| s.opacity(0.4))
@@ -147,7 +147,7 @@ pub fn segment(
                 .text_color(move || {
                     rgb(if fg() {
                         if solid {
-                            0xffffff
+                            on_accent()
                         } else {
                             palette().accent
                         }
