@@ -1,5 +1,5 @@
 //! Background event bridge. No UI types cross the worker boundary.
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -24,18 +24,11 @@ pub struct HeaderProbe {
 
 /// Fast Phase-1 header probe without decoding pixel data or generating a thumbnail.
 pub fn probe_header(path: &Path) -> HeaderProbe {
-    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let mut header = [0u8; 64];
-    let format = std::fs::File::open(path)
-        .ok()
-        .and_then(|mut file| file.read(&mut header).ok())
-        .and_then(|len| ghostie_core::sniff_format(&header[..len], path))
-        .or_else(|| ImageFormat::from_path(path));
-    let dimensions = image::image_dimensions(path).ok();
+    let probe = ghostie_core::probe_header(path);
     HeaderProbe {
-        file_size,
-        dimensions,
-        format,
+        file_size: probe.file_size,
+        dimensions: probe.width.zip(probe.height),
+        format: probe.format,
     }
 }
 
