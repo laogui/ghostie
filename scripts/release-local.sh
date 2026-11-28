@@ -65,16 +65,16 @@ dmg_for_target() {
 }
 
 read_version() {
-  python3 - <<'PY'
-import json, tomllib
-with open('Cargo.toml', 'rb') as f:
-    cargo_ver = tomllib.load(f)['workspace']['package']['version']
-with open('crates/ghostie/nsh.json', 'r', encoding='utf-8') as f:
-    nsh_ver = json.load(f)['version']
+  cargo metadata --no-deps --format-version 1 --locked | python3 -c '
+import json, sys
+metadata = json.load(sys.stdin)
+cargo_ver = next(p["version"] for p in metadata["packages"] if p["name"] == "ghostie")
+with open("crates/ghostie/nsh.json", "r", encoding="utf-8") as f:
+    nsh_ver = json.load(f)["version"]
 if cargo_ver != nsh_ver:
     raise SystemExit(f"Version mismatch: Cargo.toml={cargo_ver} vs crates/ghostie/nsh.json={nsh_ver}")
 print(cargo_ver)
-PY
+'
 }
 
 check_prerequisites() {
@@ -99,7 +99,7 @@ check_prerequisites() {
   fi
 
   if [[ "$DRY_RUN" -eq 0 && "$SKIP_WEBSITE" -eq 0 ]]; then
-    if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]] && ! command -v wrangler >/dev/null 2>&1 && ! command -v npx >/dev/null 2>&1; then
+    if ! command -v wrangler >/dev/null 2>&1 && ! command -v npx >/dev/null 2>&1; then
       die "Missing wrangler or npx for Cloudflare Pages deployment"
     fi
   fi
@@ -184,9 +184,14 @@ write_release_notes() {
 
 ensure_remote_tag() {
   local tag="$1"
-  local head_sha remote_sha
+  local head_sha ls_out remote_sha
   head_sha="$(git rev-parse HEAD)"
-  remote_sha="$(git ls-remote --tags origin "refs/tags/$tag" | awk '{print $1}' || true)"
+  ls_out="$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+  remote_sha="$(awk -v peeled="refs/tags/$tag^{}" -v raw="refs/tags/$tag" '
+    $2 == peeled { p = $1 }
+    $2 == raw    { r = $1 }
+    END { print (p != "" ? p : r) }
+  ' <<<"$ls_out")"
 
   if [[ -n "$remote_sha" && "$remote_sha" != "$head_sha" ]]; then
     die "Remote tag $tag already points to $remote_sha (HEAD is $head_sha); bump version or delete remote tag first"
