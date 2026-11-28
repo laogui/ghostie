@@ -131,6 +131,7 @@ pub struct UiStrings {
     pub threads_title: &'static str,
     pub threads_help: &'static str,
     pub status_copied: &'static str,
+    pub status_untouched: &'static str,
     pub status_not_smaller_untouched: &'static str,
     pub status_not_smaller_copied: &'static str,
     pub quality_title: &'static str,
@@ -248,7 +249,7 @@ const ZH_CN: UiStrings = UiStrings {
     field_height: "高度（像素）",
     invalid_dimension: "请输入 0–999999 的整数",
     output_format_title: "输出格式",
-    output_format_help: "「保持原格式」不转换文件类型（PNG 执行无损优化；JPEG 在开启移除元数据时无损清理附加信息；WebP 与 AVIF 原样复制）。显式选择 JPEG 或 WebP 时，即使源文件已是该格式，也会按对应画质重新编码。AVIF 原图暂不能解码，不缩放时原样复制。转为 JPEG 不支持透明通道，透明区域将合成为白底。转为 AVIF 时暂不保留 ICC 色彩配置。",
+    output_format_help: "「保持原格式」不转换文件类型（PNG 执行无损优化；JPEG 与 WebP 在开启移除元数据时无损清理附加信息；AVIF 原样保留）。显式选择 JPEG 或 WebP 时，即使源文件已是该格式，也会按对应画质重新编码。AVIF 原图暂不能解码，不缩放时原样保留。转为 JPEG 不支持透明通道，透明区域将合成为白底。转为 AVIF 时暂不保留 ICC 色彩配置。",
     resize_title: "调整尺寸",
     resize_help: "按像素缩放输出图像，填 0 表示不限制该边。仅填写宽或高时按原图比例等比缩放；同时填写宽高时按精确尺寸输出。默认开启「仅缩小不放大」，避免小图被拉伸变糊。",
     resize_hint_both_zero: "填 0 保持原尺寸，只填一边则等比缩放",
@@ -270,7 +271,8 @@ const ZH_CN: UiStrings = UiStrings {
     keep_bigger_help: "对不缩放、不转换格式的优化生效，包括显式选择同格式后的重新编码。若结果未能小于原文件，覆盖模式下保持原文件不动，另存模式下原样复制（建议开启）。",
     threads_title: "并行线程",
     threads_help: "设置批处理与 PNG 多线程压缩使用的 CPU 工作线程数。「自动」将调用全部逻辑核心以获得最快速度；若希望后台处理时降低系统占用，可调低线程数。",
-    status_copied: "保持原格式时该格式不重新编码，已原样复制",
+    status_copied: "该格式不重新编码，已原样复制",
+    status_untouched: "该格式不重新编码，原文件未改动",
     status_not_smaller_untouched: "已是最优体积，原文件未修改",
     status_not_smaller_copied: "已是最优体积，已原样另存",
     quality_title: "编码画质",
@@ -388,7 +390,7 @@ const EN: UiStrings = UiStrings {
     field_height: "Height in pixels",
     invalid_dimension: "Enter a whole number from 0 to 999999",
     output_format_title: "Output format",
-    output_format_help: "\"Keep Original\" preserves each file's format (lossless optimization for PNG; lossless metadata stripping for JPEG when enabled; WebP and AVIF are copied as-is). Choosing JPEG or WebP re-encodes at that format's quality even when the source is already that format. AVIF inputs cannot be decoded yet, so they are copied as-is unless resized. Converting to JPEG flattens transparency onto white. Converting to AVIF does not keep the ICC profile yet.",
+    output_format_help: "\"Keep Original\" preserves each file's format (lossless optimization for PNG; lossless metadata stripping for JPEG and WebP when enabled; AVIF is kept as-is). Choosing JPEG or WebP re-encodes at that format's quality even when the source is already that format. AVIF inputs cannot be decoded yet, so they are kept as-is unless resized. Converting to JPEG flattens transparency onto white. Converting to AVIF does not keep the ICC profile yet.",
     resize_title: "Resize",
     resize_help: "Scale output dimensions in pixels (0 leaves an edge unconstrained). Set only width or height to scale proportionally; set both for exact dimensions. \"Downscale Only\" is enabled by default to avoid upscaling smaller images.",
     resize_hint_both_zero: "0 keeps the original size, one side scales proportionally",
@@ -410,7 +412,8 @@ const EN: UiStrings = UiStrings {
     keep_bigger_help: "Applies when optimizing without resizing or changing format, including a same-format re-encode. If the result is not smaller, in-place files are left untouched and saved copies retain the original bytes (recommended).",
     threads_title: "Worker threads",
     threads_help: "Number of CPU worker threads used for batch processing and parallel PNG optimization. \"Auto\" uses all logical cores for maximum speed; pick a lower count to reduce background CPU usage.",
-    status_copied: "Kept original format · Copied as-is",
+    status_copied: "Not re-encoded · Copied as-is",
+    status_untouched: "Not re-encoded · Original untouched",
     status_not_smaller_untouched: "Already optimal · Original untouched",
     status_not_smaller_copied: "Already optimal · Original copied as-is",
     quality_title: "Encoding quality",
@@ -596,30 +599,93 @@ pub fn file_list_header(locale: Locale, running: bool, processed: usize, total: 
     }
 }
 
-pub fn summary_text(
-    locale: Locale,
-    done: usize,
-    total: usize,
-    original: u64,
-    produced: u64,
-) -> String {
+#[derive(Clone, Copy, Debug)]
+pub struct BatchSummary {
+    pub running: bool,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub total: usize,
+    pub original: u64,
+    pub produced: u64,
+}
+
+fn size_delta_text(locale: Locale, original: u64, produced: u64) -> String {
     match locale {
         Locale::ZhCn => {
-            let change = if original >= produced {
+            if original >= produced {
                 format!("共节省 {}", format_bytes(original - produced))
             } else {
                 format!("共增加 {}", format_bytes(produced - original))
-            };
-            format!("已完成 {done} / {total} · {change}")
+            }
         }
         Locale::En => {
-            let change = if original >= produced {
+            if original >= produced {
                 format!("Saved {}", format_bytes(original - produced))
             } else {
                 format!("+{}", format_bytes(produced - original))
-            };
-            format!("{done} / {total} done · {change}")
+            }
         }
+    }
+}
+
+pub fn summary_text(locale: Locale, s: BatchSummary) -> String {
+    if s.failed == 0 && s.cancelled == 0 {
+        let change = size_delta_text(locale, s.original, s.produced);
+        return match locale {
+            Locale::ZhCn => format!("已完成 {} / {} · {change}", s.succeeded, s.total),
+            Locale::En => format!("{} / {} done · {change}", s.succeeded, s.total),
+        };
+    }
+
+    let mut parts = Vec::new();
+    match locale {
+        Locale::ZhCn => {
+            if s.succeeded > 0 {
+                parts.push(format!("成功 {}", s.succeeded));
+            }
+            if s.failed > 0 {
+                parts.push(format!("失败 {}", s.failed));
+            }
+            if s.cancelled > 0 {
+                parts.push(format!("取消 {}", s.cancelled));
+            }
+        }
+        Locale::En => {
+            if s.succeeded > 0 {
+                parts.push(format!("{} succeeded", s.succeeded));
+            }
+            if s.failed > 0 {
+                parts.push(format!("{} failed", s.failed));
+            }
+            if s.cancelled > 0 {
+                parts.push(format!("{} cancelled", s.cancelled));
+            }
+        }
+    }
+
+    let sep = match locale {
+        Locale::ZhCn => "，",
+        Locale::En => ", ",
+    };
+    let counts = parts.join(sep);
+    let prefix = if !s.running && s.cancelled > 0 {
+        match locale {
+            Locale::ZhCn => format!("已停止 · {counts}"),
+            Locale::En => format!("Stopped · {counts}"),
+        }
+    } else if s.running {
+        let done = s.succeeded + s.failed + s.cancelled;
+        format!("{done} / {} · {counts}", s.total)
+    } else {
+        counts
+    };
+
+    if s.succeeded > 0 {
+        let change = size_delta_text(locale, s.original, s.produced);
+        format!("{prefix} · {change}")
+    } else {
+        prefix
     }
 }
 

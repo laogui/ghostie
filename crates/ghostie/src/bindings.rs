@@ -1,7 +1,10 @@
 //! Engine-thread bindings. Workers send data; only this layer writes signals.
 use crate::{
     i18n, jobs,
-    model::{restore_safe_suffix, unique_millis, would_overwrite, Model, Row, Section, Status},
+    model::{
+        restore_safe_suffix, unique_millis, would_overwrite, Model, NoticeKind, Row, Section,
+        Status,
+    },
 };
 use ghostie_core::{AppConfig, JobEvent, Locale, OptimizeOptions, ScanFilter, ThemePreference};
 use nsh_base::alert_dialog;
@@ -116,10 +119,13 @@ impl Ui {
         spawn(async move {
             while let Some((revision, result)) = saved.recv().await {
                 state.update(|m| match result {
-                    Ok(()) => m.saved_revision = m.saved_revision.max(revision),
+                    Ok(()) => {
+                        m.saved_revision = m.saved_revision.max(revision);
+                        m.clear_notice_if(NoticeKind::SaveSettingsFailed);
+                    }
                     Err(error) => {
                         let msg = i18n::save_settings_failed(m.locale(), &error);
-                        m.notice(msg, true);
+                        m.notice_with_kind(msg, true, NoticeKind::SaveSettingsFailed);
                     }
                 });
             }
@@ -142,7 +148,7 @@ impl Ui {
             exit_scan.with(|c| c.store(true, Ordering::Relaxed));
             state.with_untracked(|m| {
                 m.cancel.store(true, Ordering::Relaxed);
-                if m.revision != m.saved_revision && !m.dialog {
+                if m.revision != m.saved_revision && !m.dialog && !m.pending_overwrite {
                     if let Some(path) = exit_path.with(|p| p.clone()) {
                         let _lock = save_guard.0.lock().unwrap_or_else(|e| e.into_inner());
                         if ghostie_core::save_config_to(&m.config, &path).is_ok() {
@@ -194,7 +200,7 @@ impl Ui {
             }
             if self
                 .state
-                .with_untracked(|m| m.revision != revision || m.dialog)
+                .with_untracked(|m| m.revision != revision || m.dialog || m.pending_overwrite)
             {
                 return;
             }
@@ -216,6 +222,34 @@ impl Ui {
         self.state.update(|m| m.notice(error, true));
     }
 
+    fn confirm_overwrite(self) {
+        self.state.update(|m| {
+            m.pending_overwrite = false;
+            m.dialog = true;
+        });
+        self.spawn(async move {
+            let accepted = self.confirm().await;
+            self.state.update(|m| {
+                m.dialog = false;
+                if !accepted {
+                    restore_safe_suffix(&mut m.config.active_mut().options);
+                    m.changed();
+                    m.widget_epoch += 1;
+                }
+            });
+            self.persist(false);
+        });
+    }
+
+    pub fn flush_pending_overwrite(self) {
+        let should_confirm = self.state.with_untracked(|m| {
+            m.pending_overwrite && !m.running && !m.dialog && would_overwrite(m.options())
+        });
+        if should_confirm {
+            self.confirm_overwrite();
+        }
+    }
+
     pub fn edit(self, mutate: impl FnOnce(&mut OptimizeOptions), debounce: bool) {
         if self.locked_now() {
             return;
@@ -224,22 +258,40 @@ impl Ui {
         self.state.update(|m| {
             mutate(&mut m.config.active_mut().options);
             m.config.active_mut().options = m.options().clone().normalized();
+            m.clear_missing_output_dir_notice_if_resolved();
             m.changed();
         });
-        if !was && self.state.with_untracked(|m| would_overwrite(m.options())) {
-            self.state.update(|m| m.dialog = true);
-            self.spawn(async move {
-                let accepted = self.confirm().await;
-                self.state.update(|m| {
-                    m.dialog = false;
-                    if !accepted {
-                        restore_safe_suffix(&mut m.config.active_mut().options);
-                        m.changed();
-                        m.widget_epoch += 1;
+        let (now, pending_overwrite, revision) = self.state.with_untracked(|m| {
+            (
+                would_overwrite(m.options()),
+                m.pending_overwrite,
+                m.revision,
+            )
+        });
+        if !now {
+            if pending_overwrite {
+                self.state.update(|m| m.pending_overwrite = false);
+            }
+            self.persist(debounce);
+        } else if !was || pending_overwrite {
+            if debounce {
+                self.state.update(|m| m.pending_overwrite = true);
+                self.spawn(async move {
+                    timer(Duration::from_millis(400)).await;
+                    let should_confirm = self.state.with_untracked(|m| {
+                        m.pending_overwrite
+                            && m.revision == revision
+                            && !m.running
+                            && !m.dialog
+                            && would_overwrite(m.options())
+                    });
+                    if should_confirm {
+                        self.confirm_overwrite();
                     }
                 });
-                self.persist(false);
-            });
+            } else {
+                self.confirm_overwrite();
+            }
         } else {
             self.persist(debounce);
         }
@@ -274,7 +326,11 @@ impl Ui {
             m.editing_preset = None;
         });
         if !open {
-            if self
+            if self.state.with_untracked(|m| {
+                m.pending_overwrite && !m.running && !m.dialog && would_overwrite(m.options())
+            }) {
+                self.confirm_overwrite();
+            } else if self
                 .state
                 .with_untracked(|m| m.revision != m.saved_revision && !m.dialog)
             {
@@ -294,9 +350,14 @@ impl Ui {
         self.commit_rename();
         self.state.update(|m| {
             if m.config.presets.iter().any(|p| p.id == id) {
+                if m.pending_overwrite && would_overwrite(m.options()) {
+                    restore_safe_suffix(&mut m.config.active_mut().options);
+                }
+                m.pending_overwrite = false;
                 m.config.active_preset_id = id;
                 m.editing_preset = None;
                 m.widget_epoch += 1;
+                m.clear_missing_output_dir_notice_if_resolved();
                 m.changed();
             }
         });
@@ -309,6 +370,10 @@ impl Ui {
         }
         self.commit_rename();
         self.state.update(|m| {
+            if m.pending_overwrite && would_overwrite(m.options()) {
+                restore_safe_suffix(&mut m.config.active_mut().options);
+            }
+            m.pending_overwrite = false;
             let id = m.add_preset();
             m.editing_preset = Some(id);
             m.widget_epoch += 1;
@@ -352,14 +417,25 @@ impl Ui {
                     false
                 }
             };
+            let mut flush = false;
+            let mut confirm_pending = false;
             self.state.update(|m| {
                 m.dialog = false;
                 if accepted {
+                    m.pending_overwrite = false;
                     m.delete_preset(&id);
+                    m.clear_missing_output_dir_notice_if_resolved();
                     m.widget_epoch += 1;
+                    flush = true;
+                } else if m.pending_overwrite && would_overwrite(m.options()) {
+                    confirm_pending = true;
+                } else if m.revision != m.saved_revision {
+                    flush = true;
                 }
             });
-            if accepted {
+            if confirm_pending {
+                self.confirm_overwrite();
+            } else if flush {
                 self.persist(false);
             }
         });
@@ -421,7 +497,7 @@ impl Ui {
         self.state.update(|m| {
             m.clear_rows();
             m.importing = 0;
-            m.message.clear();
+            m.clear_notice();
         });
         self.cache.with(|cache| {
             *cache = tempfile::Builder::new()
@@ -475,7 +551,7 @@ impl Ui {
         let scan_cancel = self.scan_cancel.get();
         self.state.update(|m| {
             m.importing += 1;
-            m.message.clear();
+            m.clear_notice();
         });
         let task = self.spawn(async move {
             let scan_token = scan_cancel.clone();
@@ -731,14 +807,15 @@ impl Ui {
             }
             if let Some(image) = clipboard_image().await {
                 let opts = self.state.with_untracked(|m| m.options().clone());
-                let serial = self.state.with_untracked(|m| m.next_id);
+                let mut serial = 0;
+                self.state.update(|m| serial = m.next_paste_serial());
                 match blocking(move || {
                     jobs::save_clipboard(&image.url, &opts, unique_millis(), serial)
                 })
                 .await
                 {
                     Ok(Ok(path)) => {
-                        self.import(vec![path]);
+                        self.finish_clipboard_paste(path);
                         return;
                     }
                     Ok(Err(error)) => {
@@ -793,6 +870,19 @@ impl Ui {
         });
     }
 
+    pub(crate) fn finish_clipboard_paste(self, path: PathBuf) {
+        if self.state.with_untracked(|m| m.dialog || m.settings) {
+            self.spawn(async move {
+                let _ = blocking(move || {
+                    let _ = std::fs::remove_file(path);
+                })
+                .await;
+            });
+            return;
+        }
+        self.import(vec![path]);
+    }
+
     pub fn reveal(self, path: Option<PathBuf>) {
         if let Some(path) = path {
             self.spawn(async move {
@@ -813,25 +903,23 @@ impl Ui {
         }
 
         let action = self.state.with_untracked(|m| {
-            if m.dialog || m.settings || m.menu_open || m.importing > 0 {
+            if m.dialog || m.settings || m.menu_open {
                 return Action::None;
             }
             if m.running {
-                if m.started
-                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
+                if !m.stopping
+                    && m.started
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
                 {
                     return Action::Stop(m.cancel.clone());
                 }
                 return Action::None;
             }
-            if !rerun && (m.all_finished() || (!m.has_pending() && !m.has_retry())) {
-                return Action::Reveal(
-                    m.output()
-                        .or_else(|| m.rows.first().map(|r| r.path.clone())),
-                );
-            }
-            if m.rows.is_empty() {
+            if m.importing > 0 || m.rows.is_empty() {
                 return Action::None;
+            }
+            if !rerun && !m.has_pending() && !m.has_retry() {
+                return Action::Reveal(m.output());
             }
             if m.options().save_mode == ghostie_core::SaveMode::Custom
                 && m.options().custom_directory.trim().is_empty()
@@ -854,8 +942,10 @@ impl Ui {
             }
             Action::Reveal(target) => self.reveal(target),
             Action::MissingOutputDir => {
-                let msg = i18n::tr(self.locale.get_untracked()).select_output_dir_first;
-                self.fail(msg.into());
+                self.state.update(|m| {
+                    let msg = i18n::tr(m.locale()).select_output_dir_first;
+                    m.notice_with_kind(msg.into(), true, NoticeKind::MissingOutputDir);
+                });
             }
             Action::Run(candidates) => {
                 self.state.update(|m| m.dialog = true);
@@ -895,7 +985,7 @@ impl Ui {
                             m.stopping = false;
                             m.started = Some(Instant::now());
                             m.cancel = cancel;
-                            m.message.clear();
+                            m.clear_notice();
                         });
                         for item in &items {
                             self.sync_row(item.id);

@@ -230,8 +230,18 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                 .is_some_and(|o| o != *m.options())
         })
     });
-    let custom =
-        computed(move || !["default", "extreme", "web"].contains(&active_id.get().as_str()));
+    let quick_ids = computed(move || {
+        ui.state.with(|m| {
+            ["default", "extreme", "web"]
+                .into_iter()
+                .filter(|id| m.config.presets.iter().any(|p| p.id == *id))
+                .collect::<Vec<_>>()
+        })
+    });
+    let custom = computed(move || {
+        let active = active_id.get();
+        !quick_ids.with(|ids| ids.contains(&active.as_str()))
+    });
     card()
         .test_id("mode-selector")
         .p(px(12.0))
@@ -250,26 +260,34 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                         .p(px(4.0))
                         .rounded(px(8.0))
                         .bg(move || rgb(palette().track))
-                        .children(["default", "extreme", "web"].into_iter().map(move |id| {
-                            segment(
-                                ui,
-                                &format!("mode-{id}"),
-                                move || {
-                                    let locale = ui.locale.get();
-                                    ui.state.with(|m| {
-                                        m.config
-                                            .presets
-                                            .iter()
-                                            .find(|p| p.id == id)
-                                            .map(|p| p.display_name(locale).to_string())
-                                            .unwrap_or_else(|| id.into())
-                                    })
-                                },
-                                move || active_id.with(|cur| cur == id),
-                                false,
-                                move || ui.switch_preset(id.into()),
-                            )
-                            .flex_1()
+                        .child(dynamic(move || {
+                            let ids = quick_ids.get();
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .gap(px(4.0))
+                                .children(ids.into_iter().map(move |id| {
+                                    segment(
+                                        ui,
+                                        &format!("mode-{id}"),
+                                        move || {
+                                            let locale = ui.locale.get();
+                                            ui.state.with(|m| {
+                                                m.config
+                                                    .presets
+                                                    .iter()
+                                                    .find(|p| p.id == id)
+                                                    .map(|p| p.display_name(locale).to_string())
+                                                    .unwrap_or_else(|| id.into())
+                                            })
+                                        },
+                                        move || active_id.with(|cur| cur == id),
+                                        false,
+                                        move || ui.switch_preset(id.into()),
+                                    )
+                                    .flex_1()
+                                }))
+                                .into_element()
                         }))
                         .child(dynamic(move || {
                             if custom.get() {
@@ -661,6 +679,9 @@ fn file_row(ui: Ui, id: u64, row: ReadSignal<Row>) -> impl IntoElement {
                                         ghostie_core::OutcomeAction::Copied => {
                                             s.status_copied.into()
                                         }
+                                        ghostie_core::OutcomeAction::Untouched => {
+                                            s.status_untouched.into()
+                                        }
                                         ghostie_core::OutcomeAction::NotSmallerCopied => {
                                             s.status_not_smaller_copied.into()
                                         }
@@ -761,6 +782,7 @@ fn file_row(ui: Ui, id: u64, row: ReadSignal<Row>) -> impl IntoElement {
 
 fn footer(ui: Ui) -> impl IntoElement {
     let done = computed(move || ui.state.with(Model::all_finished));
+    let can_recompress = computed(move || ui.state.with(Model::can_recompress));
     let nonempty = computed(move || !ui.row_ids.with(|ids| ids.is_empty()));
     let partial_reveal = computed(move || {
         !done.get()
@@ -768,10 +790,7 @@ fn footer(ui: Ui) -> impl IntoElement {
                 .state
                 .with(|m| m.rows.iter().any(|r| matches!(r.status, Status::Done(_))))
     });
-    let primary_disabled = computed(move || {
-        ui.state
-            .with(|m| m.rows.is_empty() || m.importing > 0 || m.dialog || m.stopping)
-    });
+    let primary_disabled = computed(move || ui.state.with(Model::primary_disabled));
     let primary_label = computed(move || {
         let locale = ui.locale.get();
         SharedString::from(ui.state.with(|m| {
@@ -845,7 +864,7 @@ fn footer(ui: Ui) -> impl IntoElement {
                     }
                 }))
                 .child(dynamic(move || {
-                    if done.get() {
+                    if can_recompress.get() {
                         icon_button(
                             ui,
                             "recompress",
@@ -932,7 +951,9 @@ fn reset_active(ui: Ui) {
         .state
         .with_untracked(|m| m.config.active_preset_id.clone());
     ui.state.update(|m| {
+        m.pending_overwrite = false;
         m.reset(&id);
+        m.clear_missing_output_dir_notice_if_resolved();
         m.widget_epoch += 1;
     });
     ui.persist(false);

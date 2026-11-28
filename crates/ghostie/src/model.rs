@@ -47,6 +47,14 @@ pub enum OverwriteRisk {
     All,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoticeKind {
+    #[default]
+    General,
+    SaveSettingsFailed,
+    MissingOutputDir,
+}
+
 #[derive(Clone)]
 pub struct Model {
     pub config: AppConfig,
@@ -54,15 +62,18 @@ pub struct Model {
     row_index: HashMap<u64, usize>,
     batch_ids: HashSet<u64>,
     pub next_id: u64,
+    pub paste_serial: u64,
     pub importing: usize,
     pub running: bool,
     pub stopping: bool,
     pub dialog: bool,
+    pub pending_overwrite: bool,
     pub menu_open: bool,
     pub started: Option<Instant>,
     pub cancel: Arc<AtomicBool>,
     pub message: String,
     pub error: bool,
+    pub notice_kind: NoticeKind,
     pub settings: bool,
     pub section: Section,
     pub advanced: bool,
@@ -81,15 +92,18 @@ impl Model {
             row_index: HashMap::new(),
             batch_ids: HashSet::new(),
             next_id: 1,
+            paste_serial: 0,
             importing: 0,
             running: false,
             stopping: false,
             dialog: false,
+            pending_overwrite: false,
             menu_open: false,
             started: None,
             cancel: Arc::new(AtomicBool::new(false)),
             message: String::new(),
             error: false,
+            notice_kind: NoticeKind::General,
             settings: false,
             section: Section::Compression,
             advanced: false,
@@ -156,7 +170,25 @@ impl Model {
             && self
                 .rows
                 .iter()
-                .all(|r| matches!(r.status, Status::Done(_) | Status::Failed(_)))
+                .all(|r| matches!(r.status, Status::Done(_)))
+    }
+
+    pub fn primary_disabled(&self) -> bool {
+        if self.running {
+            self.dialog || self.stopping
+        } else {
+            self.rows.is_empty() || self.importing > 0 || self.dialog
+        }
+    }
+
+    pub fn can_recompress(&self) -> bool {
+        self.all_finished()
+            && self.rows.iter().any(|row| {
+                matches!(
+                    &row.status,
+                    Status::Done(out) if !ghostie_core::paths_equal(&out.output, &row.path)
+                )
+            })
     }
 
     pub fn processed_count(&self) -> usize {
@@ -221,12 +253,33 @@ impl Model {
                 None,
             );
         }
-        let (before, after) = self.rows.iter().fold((0, 0), |(a, b), r| match &r.status {
-            Status::Done(o) => (a + o.original_size, b + o.new_size),
-            _ => (a, b),
-        });
+        let (mut succeeded, mut failed, mut cancelled, mut before, mut after) =
+            (0usize, 0usize, 0usize, 0u64, 0u64);
+        for r in &self.rows {
+            match &r.status {
+                Status::Done(o) => {
+                    succeeded += 1;
+                    before += o.original_size;
+                    after += o.new_size;
+                }
+                Status::Failed(_) => failed += 1,
+                Status::Cancelled => cancelled += 1,
+                _ => {}
+            }
+        }
         (
-            i18n::summary_text(locale, processed, self.rows.len(), before, after),
+            i18n::summary_text(
+                locale,
+                i18n::BatchSummary {
+                    running: self.running,
+                    succeeded,
+                    failed,
+                    cancelled,
+                    total: self.rows.len(),
+                    original: before,
+                    produced: after,
+                },
+            ),
             (before > 0).then(|| i18n::size_change_label(locale, before, after)),
         )
     }
@@ -236,8 +289,39 @@ impl Model {
     }
 
     pub fn notice(&mut self, message: String, error: bool) {
+        self.notice_with_kind(message, error, NoticeKind::General);
+    }
+
+    pub fn notice_with_kind(&mut self, message: String, error: bool, kind: NoticeKind) {
         self.message = message;
         self.error = error;
+        self.notice_kind = kind;
+    }
+
+    pub fn clear_notice(&mut self) {
+        self.message.clear();
+        self.error = false;
+        self.notice_kind = NoticeKind::General;
+    }
+
+    pub fn clear_notice_if(&mut self, kind: NoticeKind) {
+        if self.notice_kind == kind {
+            self.clear_notice();
+        }
+    }
+
+    pub fn clear_missing_output_dir_notice_if_resolved(&mut self) {
+        if self.notice_kind == NoticeKind::MissingOutputDir
+            && (self.options().save_mode != ghostie_core::SaveMode::Custom
+                || !self.options().custom_directory.trim().is_empty())
+        {
+            self.clear_notice();
+        }
+    }
+
+    pub fn next_paste_serial(&mut self) -> u64 {
+        self.paste_serial += 1;
+        self.paste_serial
     }
 
     pub fn accept(&mut self, paths: Vec<PathBuf>) -> Vec<(u64, PathBuf)> {
@@ -335,7 +419,12 @@ impl Model {
                 let eligible = match &row.status {
                     Status::Pending => true,
                     Status::Failed(_) | Status::Cancelled => !pending,
-                    Status::Done(out) => rerun && !pending && !failed && out.output != row.path,
+                    Status::Done(out) => {
+                        rerun
+                            && !pending
+                            && !failed
+                            && !ghostie_core::paths_equal(&out.output, &row.path)
+                    }
                     _ => false,
                 };
                 if !eligible {
@@ -366,7 +455,12 @@ impl Model {
                 let eligible = match &row.status {
                     Status::Pending => true,
                     Status::Failed(_) | Status::Cancelled => !pending,
-                    Status::Done(out) => rerun && !pending && !failed && out.output != row.path,
+                    Status::Done(out) => {
+                        rerun
+                            && !pending
+                            && !failed
+                            && !ghostie_core::paths_equal(&out.output, &row.path)
+                    }
                     _ => false,
                 };
                 if !eligible {

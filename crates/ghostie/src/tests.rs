@@ -902,3 +902,459 @@ fn palette_and_theme_tokens_align_and_dark_primary_foreground_has_ink_contrast()
         format!("#{:06x}", light_p.accent)
     );
 }
+
+#[test]
+fn deleting_shipped_preset_removes_its_mode_selector_button() {
+    let (mut app, _dir, _) = start_harness(english(), 580.0);
+    app.on_dialog(|_| DialogAnswer::Press("Delete".into()));
+    app.press("id:open-settings").unwrap();
+    choose(&mut app, "id:preset-select", "text:Web");
+    choose(&mut app, "id:preset-menu", "id:delete-preset");
+    app.wait_for_gone("text:Web", Duration::from_secs(2))
+        .unwrap();
+    app.press("id:close-settings").unwrap();
+    app.wait_for("id:mode-selector").unwrap();
+    assert_eq!(app.screen().count("id:mode-web").unwrap(), 0);
+    assert_eq!(app.screen().count("id:mode-default").unwrap(), 1);
+    assert_eq!(app.screen().count("id:mode-extreme").unwrap(), 1);
+}
+
+#[test]
+fn all_failed_batch_keeps_controls_retries_via_primary_and_reports_failure_summary() {
+    let (mut app, dir, _) = start_harness(english(), 580.0);
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, b"not-a-valid-png").unwrap();
+    app.on_pick_paths(vec![broken]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("text:Failed").unwrap();
+    app.wait_until("batch idle", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+
+    assert_eq!(app.screen().count("id:mode-selector").unwrap(), 1);
+    assert_eq!(app.screen().count("id:quick-save-bar").unwrap(), 1);
+    assert!(!app.screen().shows("Show in Finder"));
+    assert!(app.screen().shows("Compress 1 Image"));
+    assert!(!app.screen().shows("1 / 1 done"));
+    assert!(!app.screen().shows("Saved 0 B"));
+    assert!(app.screen().shows("1 failed"));
+}
+
+#[test]
+fn mixed_and_cancelled_summaries_distinguish_outcomes_while_keeping_prd_progress() {
+    let make_done = |name: &str, orig: u64, new: u64| {
+        Status::Done(ghostie_core::OptimizeOutcome {
+            output: PathBuf::from(name),
+            original_size: orig,
+            new_size: new,
+            width: 2,
+            height: 2,
+            kept_original: false,
+            action: ghostie_core::OutcomeAction::Optimized,
+        })
+    };
+
+    // Mixed [Done, Failed]
+    let mut m = Model::new(english());
+    m.accept(vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+    m.rows[0].status = make_done("a-min.png", 1000, 600);
+    m.rows[1].status = Status::Failed("corrupt".into());
+    assert!(!m.all_finished());
+    assert_eq!(m.processed_count(), 2);
+    assert_eq!(m.overall_progress(), 1.0);
+    let (mixed_en, mixed_pct) = m.summary();
+    assert!(mixed_en.contains("1 succeeded"), "{mixed_en}");
+    assert!(mixed_en.contains("1 failed"), "{mixed_en}");
+    assert!(!mixed_en.contains("2 / 2 done"), "{mixed_en}");
+    assert!(mixed_pct.is_some());
+    assert_eq!(m.candidate_items(false).len(), 1);
+    assert_eq!(m.candidate_items(false)[0].path, PathBuf::from("b.png"));
+
+    // All cancelled (EN + ZH)
+    let mut c = Model::new(english());
+    c.accept(vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+    c.rows[0].status = Status::Cancelled;
+    c.rows[1].status = Status::Cancelled;
+    assert_eq!(c.processed_count(), 2);
+    assert_eq!(c.overall_progress(), 1.0);
+    let (cancel_en, cancel_pct) = c.summary();
+    assert!(cancel_en.contains("Stopped"), "{cancel_en}");
+    assert!(cancel_en.contains("2 cancelled"), "{cancel_en}");
+    assert!(!cancel_en.contains("2 / 2 done"), "{cancel_en}");
+    assert!(cancel_pct.is_none());
+
+    c.config.language = LanguagePreference::ZhCn;
+    let (cancel_zh, _) = c.summary();
+    assert!(cancel_zh.contains("已停止"), "{cancel_zh}");
+    assert!(cancel_zh.contains("取消"), "{cancel_zh}");
+    assert!(!cancel_zh.contains("已完成 2 / 2"), "{cancel_zh}");
+}
+
+#[test]
+fn mid_batch_import_does_not_disable_stop_button_or_block_primary_stop() {
+    #[component]
+    fn MidBatchHarness() -> impl IntoElement {
+        set_tokens(
+            nsh_base::tokens_of(Some(include_str!("theme.json"))).expect("valid bundled theme"),
+        );
+        let ui = Ui::new(english(), None);
+        ui.state.update(|m| {
+            m.accept(vec![PathBuf::from("slow.png")]);
+            m.rows[0].status = Status::Running(0.5);
+            m.running = true;
+            m.importing = 1;
+            m.started = Some(std::time::Instant::now() - Duration::from_secs(2));
+        });
+        ui.row_ids.set(vec![1]);
+        on_key_with(
+            "mod+enter",
+            KeyOptions {
+                when: When::NotEditing,
+                ..Default::default()
+            },
+            move |_| ui.primary(false),
+        );
+        views::root(ui)
+    }
+
+    let start_mid_batch = || {
+        let mut engine = EngineConfig::new(Root::of::<MidBatchHarness>());
+        engine.viewport = size(px(580.0), px(660.0));
+        engine.environment.os = Os::MacOs;
+        engine.environment.idiom = Idiom::Desktop;
+        engine.environment.window = engine.viewport;
+        let mut app = Headless::start(engine).unwrap();
+        app.first_render().unwrap();
+        app
+    };
+
+    // Stop button stays enabled and stops the batch while an import scan is active.
+    let mut app = start_mid_batch();
+    assert_eq!(app.screen().enabled("id:primary-go"), Ok(true));
+    app.press("id:primary-go").unwrap();
+    assert!(app
+        .screen()
+        .shows("Stopping… Waiting for in-progress images to finish"));
+    assert_eq!(app.screen().enabled("id:primary-go"), Ok(false));
+
+    // Cmd+Enter also stops the batch while an import scan is active.
+    let mut app_key = start_mid_batch();
+    app_key.press_key("mod+enter").unwrap();
+    assert!(app_key
+        .screen()
+        .shows("Stopping… Waiting for in-progress images to finish"));
+    assert_eq!(app_key.screen().enabled("id:primary-go"), Ok(false));
+}
+
+#[test]
+fn in_place_overwrite_hides_recompress_button() {
+    let mut config = english();
+    config.active_mut().options.add_suffix = false;
+    let (mut app, dir, _) = start_harness(config, 580.0);
+    let source = dir.path().join("inplace.png");
+    png(&source);
+    app.on_dialog(|_| DialogAnswer::Press("Replace".into()));
+    app.on_pick_paths(vec![source]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("text:Show in Finder").unwrap();
+    assert_eq!(app.screen().count("id:recompress").unwrap(), 0);
+}
+
+#[test]
+fn clearing_suffix_or_subfolder_mid_typing_does_not_pop_overwrite_modal() {
+    let (mut app, _dir, _) = start_harness(english(), 580.0);
+    app.answer_dialogs_myself();
+    app.press("id:open-settings").unwrap();
+    app.wait_for("id:suffix").unwrap();
+
+    // Balanced preset: clearing suffix and typing a new one must not interrupt mid-edit.
+    app.clear("id:suffix").unwrap();
+    assert!(
+        app.pending_dialog().is_none(),
+        "clearing suffix must not pop overwrite modal synchronously"
+    );
+    app.type_text("id:suffix", "-opt").unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(app.pending_dialog().is_none());
+    assert_eq!(app.screen().input_text("id:suffix").unwrap(), Some("-opt"));
+
+    // Leaving suffix empty past debounce triggers the confirmation modal, and Cancel restores `-min`.
+    app.clear("id:suffix").unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(
+        app.pending_dialog().is_some(),
+        "leaving suffix empty past debounce must trigger confirmation modal"
+    );
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    assert_eq!(app.screen().input_text("id:suffix").unwrap(), Some("-min"));
+
+    // Maximum (`extreme`) preset: clearing subfolder name and typing a new one must not interrupt.
+    choose(&mut app, "id:preset-select", "text:Maximum");
+    app.wait_for("id:subfolder-name").unwrap();
+    app.clear("id:subfolder-name").unwrap();
+    assert!(
+        app.pending_dialog().is_none(),
+        "clearing subfolder name must not pop overwrite modal synchronously"
+    );
+    app.type_text("id:subfolder-name", "out").unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!(app.pending_dialog().is_none());
+    assert_eq!(
+        app.screen().input_text("id:subfolder-name").unwrap(),
+        Some("out")
+    );
+}
+
+#[test]
+fn concurrent_clipboard_pastes_do_not_collide_and_mid_paste_settings_cleans_orphan() {
+    use base64::Engine as _;
+
+    // Part A: two clipboard pastes before `Model::accept` reserve distinct serials and files.
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = ghostie_core::encode_png_rgba(2, 2, &[255; 16]).unwrap();
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    );
+    let options = OptimizeOptions {
+        save_mode: ghostie_core::SaveMode::Custom,
+        custom_directory: dir.path().to_string_lossy().into_owned(),
+        ..OptimizeOptions::default()
+    };
+    let mut m = Model::new(english());
+    let s1 = m.next_paste_serial();
+    let s2 = m.next_paste_serial();
+    assert_ne!(s1, s2, "consecutive paste serials must be distinct");
+    let p1 = jobs::save_clipboard(&uri, &options, 1_793_425_507_100, s1).unwrap();
+    let p2 = jobs::save_clipboard(&uri, &options, 1_793_425_507_200, s2).unwrap();
+    assert_ne!(p1, p2);
+    assert!(p1.exists() && p2.exists());
+
+    // Part B: if Settings opens while `save_clipboard` was running, orphan PNG is removed.
+    let orphan = dir.path().join("paste-orphan.png");
+    std::fs::write(&orphan, &bytes).unwrap();
+    let orphan_for_ui = orphan.to_string_lossy().into_owned();
+
+    #[derive(Clone, PartialEq, Props)]
+    struct PasteCleanupProps {
+        orphan: Prop<String>,
+    }
+    #[component]
+    fn PasteCleanupHarness(props: PasteCleanupProps) -> impl IntoElement {
+        use crate::components::Identified;
+        set_tokens(
+            nsh_base::tokens_of(Some(include_str!("theme.json"))).expect("valid bundled theme"),
+        );
+        let ui = Ui::new(english(), None);
+        let target = PathBuf::from(props.orphan.get());
+        view().flex_1().child(views::root(ui)).child(
+            nsh_base::button()
+                .identified("trigger-finish-paste")
+                .on_press(move || ui.finish_clipboard_paste(target.clone()))
+                .child(text("trigger")),
+        )
+    }
+
+    let mut engine = EngineConfig::new(Root::new::<PasteCleanupHarness>(move || {
+        PasteCleanupProps {
+            orphan: orphan_for_ui.clone().into(),
+        }
+    }));
+    engine.viewport = size(px(580.0), px(660.0));
+    engine.environment.os = Os::MacOs;
+    engine.environment.idiom = Idiom::Desktop;
+    engine.environment.window = engine.viewport;
+    let mut app = Headless::start(engine).unwrap();
+    app.first_render().unwrap();
+    app.press("id:open-settings").unwrap();
+    app.wait_for("id:settings-sheet").unwrap();
+    app.press("id:trigger-finish-paste").unwrap();
+    app.wait_until("orphan cleaned", Duration::from_secs(2), |_| {
+        !orphan.exists()
+    })
+    .unwrap();
+}
+
+#[test]
+fn non_canonical_custom_dir_overwrite_is_excluded_from_reprocess() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.png");
+    png(&photo);
+    let canonical = std::fs::canonicalize(&photo).unwrap();
+    let dot_alias = dir.path().join(".").join("photo.png");
+    assert_ne!(dot_alias, canonical);
+
+    let mut m = Model::new(english());
+    m.accept(vec![canonical.clone()]);
+    m.rows[0].status = Status::Done(ghostie_core::OptimizeOutcome {
+        output: dot_alias,
+        original_size: 100,
+        new_size: 80,
+        width: 2,
+        height: 2,
+        kept_original: false,
+        action: ghostie_core::OutcomeAction::Optimized,
+    });
+    assert!(
+        m.candidate_items(true).is_empty(),
+        "dot-segment alias of source must not be eligible for reprocess"
+    );
+    assert!(m.batch_items(true).is_empty());
+
+    #[cfg(unix)]
+    {
+        let link_parent = tempfile::tempdir().unwrap();
+        let sym_dir = link_parent.path().join("sym");
+        std::os::unix::fs::symlink(dir.path(), &sym_dir).unwrap();
+        let sym_alias = sym_dir.join("photo.png");
+        assert_ne!(sym_alias, canonical);
+        m.rows[0].status = Status::Done(ghostie_core::OptimizeOutcome {
+            output: sym_alias,
+            original_size: 100,
+            new_size: 80,
+            width: 2,
+            height: 2,
+            kept_original: false,
+            action: ghostie_core::OutcomeAction::Optimized,
+        });
+        assert!(
+            m.candidate_items(true).is_empty(),
+            "symlink alias of source must not be eligible for reprocess"
+        );
+        assert!(m.batch_items(true).is_empty());
+    }
+}
+
+#[test]
+fn error_banners_clear_when_save_or_output_dir_recovers() {
+    // Part A: config save error clears once a later save succeeds.
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    app.press("id:open-settings").unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1280").unwrap();
+    app.wait_for("text:/^Could not save settings:/").unwrap();
+
+    std::fs::remove_dir(&path).unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1440").unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.wait_until("save recovered", Duration::from_secs(3), |_| {
+        path.is_file()
+            && ghostie_core::load_config_from(&path)
+                .active()
+                .options
+                .resize_width
+                == 1440
+    })
+    .unwrap();
+    app.wait_for_gone("text:/^Could not save settings:/", Duration::from_secs(2))
+        .unwrap();
+
+    // Unrelated general notices must not be wiped by a save-error or output-dir clear.
+    let mut notice_model = Model::new(english());
+    notice_model.notice("Unrelated error".into(), true);
+    notice_model.clear_notice_if(model::NoticeKind::SaveSettingsFailed);
+    notice_model.clear_missing_output_dir_notice_if_resolved();
+    assert_eq!(notice_model.message, "Unrelated error");
+
+    // Part B: MissingOutputDir error clears when output mode/directory is fixed.
+    let mut custom_empty = english();
+    custom_empty.active_mut().options.save_mode = ghostie_core::SaveMode::Custom;
+    custom_empty.active_mut().options.custom_directory.clear();
+    let (mut app2, dir2, _) = start_harness(custom_empty, 580.0);
+    let source = dir2.path().join("pic.png");
+    png(&source);
+    app2.on_pick_paths(vec![source]).unwrap();
+    app2.press("id:drop-zone").unwrap();
+    app2.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app2.press("id:primary-go").unwrap();
+    app2.wait_for("Choose an output folder first").unwrap();
+
+    app2.press("id:open-settings").unwrap();
+    choose(&mut app2, "id:save-mode", "text:Source folder");
+    app2.wait_for_gone("Choose an output folder first", Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
+fn untouched_passthrough_and_accurate_copy_and_help_copy() {
+    // Part A: OutcomeAction::Untouched renders dedicated untouched copy, not Copied/Already optimal/Unchanged.
+    let mut config = english();
+    config.active_mut().options.add_suffix = false;
+    config.active_mut().options.output_format = ghostie_core::OutputFormat::Original;
+    config.active_mut().options.strip = ghostie_core::StripMode::None;
+    let (mut app, dir, _) = start_harness(config, 580.0);
+    let source = dir.path().join("passthrough.jpg");
+    jpeg(&source);
+    app.on_dialog(|_| DialogAnswer::Press("Replace".into()));
+    app.on_pick_paths(vec![source]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("text:Show in Finder").unwrap();
+    assert!(app.screen().shows("Not re-encoded · Original untouched"));
+    assert!(!app.screen().shows("Copied"));
+    assert!(!app.screen().shows("Already optimal"));
+
+    // Part B: accurate i18n help & copied status strings in both EN and ZH.
+    let en = i18n::tr(ghostie_core::Locale::En);
+    let zh = i18n::tr(ghostie_core::Locale::ZhCn);
+    assert!(!en
+        .output_format_help
+        .contains("WebP and AVIF are copied as-is"));
+    assert!(en.output_format_help.contains("JPEG and WebP"));
+    assert!(!zh.output_format_help.contains("WebP 与 AVIF 原样复制"));
+    assert!(zh.output_format_help.contains("JPEG 与 WebP"));
+    assert!(!en.status_copied.contains("Kept original format"));
+    assert!(!zh.status_copied.contains("保持原格式时"));
+}
+
+#[test]
+fn debounced_edit_flushes_when_delete_preset_dialog_is_cancelled() {
+    let (mut app, _dir, path) = start_harness(english(), 580.0);
+    app.answer_dialogs_myself();
+    app.press("id:open-settings").unwrap();
+    choose(&mut app, "id:preset-select", "text:Web");
+    app.wait_until("web active saved", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path).active_preset_id == "web"
+    })
+    .unwrap();
+
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1234").unwrap();
+    choose(&mut app, "id:preset-menu", "id:delete-preset");
+    assert!(app.pending_dialog().is_some());
+    // Hold the dialog open past the 400ms debounce window so the debounced timer aborts.
+    app.wait(Duration::from_millis(500)).unwrap();
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+
+    // Without closing settings, the pending edit must flush to disk.
+    app.wait_until("edit flushed after cancel", Duration::from_secs(3), |_| {
+        ghostie_core::load_config_from(&path)
+            .presets
+            .iter()
+            .any(|p| p.id == "web" && p.options.resize_width == 1234)
+    })
+    .unwrap();
+}

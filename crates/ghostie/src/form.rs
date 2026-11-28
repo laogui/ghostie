@@ -423,6 +423,11 @@ pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
                 .label(move || field.label(ui))
                 .value(buffer)
                 .on_composition_change(move |event: &Composition| ui.composing.set(event.composing))
+                .on_submit(move |_: &str| {
+                    if matches!(field, Field::Suffix | Field::Subfolder) {
+                        ui.flush_pending_overwrite();
+                    }
+                })
                 .on_blur(move || ui.composing.set(false))
                 .disabled(move || ui.locked())
                 .min_h_7()
