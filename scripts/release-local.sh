@@ -260,9 +260,9 @@ deploy_website() {
 
   echo "==> Deploying dist/website to Cloudflare Pages project 'ghostie'"
   if command -v wrangler >/dev/null 2>&1; then
-    wrangler pages deploy "$ROOT/dist/website" --project-name=ghostie --branch=master
+    wrangler pages deploy "$ROOT/dist/website" --project-name=ghostie --branch=main --commit-dirty=true
   else
-    npx --yes wrangler pages deploy "$ROOT/dist/website" --project-name=ghostie --branch=master
+    npx --yes wrangler pages deploy "$ROOT/dist/website" --project-name=ghostie --branch=main --commit-dirty=true
   fi
 }
 
