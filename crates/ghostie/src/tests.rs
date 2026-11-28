@@ -939,7 +939,9 @@ fn all_failed_batch_keeps_controls_retries_via_primary_and_reports_failure_summa
 
     assert_eq!(app.screen().count("id:mode-selector").unwrap(), 1);
     assert_eq!(app.screen().count("id:quick-save-bar").unwrap(), 1);
-    assert!(!app.screen().shows("Show in Finder"));
+    assert!(!app
+        .screen()
+        .shows(i18n::reveal_label(ghostie_core::Locale::En)));
     assert!(app.screen().shows("Compress 1 Image"));
     assert!(!app.screen().shows("1 / 1 done"));
     assert!(!app.screen().shows("Saved 0 B"));
@@ -1067,7 +1069,8 @@ fn in_place_overwrite_hides_recompress_button() {
     })
     .unwrap();
     app.press("id:primary-go").unwrap();
-    app.wait_for("text:Show in Finder").unwrap();
+    let reveal = format!("text:{}", i18n::reveal_label(ghostie_core::Locale::En));
+    app.wait_for(&reveal).unwrap();
     assert_eq!(app.screen().count("id:recompress").unwrap(), 0);
 }
 
@@ -1311,7 +1314,8 @@ fn untouched_passthrough_and_accurate_copy_and_help_copy() {
     })
     .unwrap();
     app.press("id:primary-go").unwrap();
-    app.wait_for("text:Show in Finder").unwrap();
+    let reveal = format!("text:{}", i18n::reveal_label(ghostie_core::Locale::En));
+    app.wait_for(&reveal).unwrap();
     assert!(app.screen().shows("Not re-encoded · Original untouched"));
     assert!(!app.screen().shows("Copied"));
     assert!(!app.screen().shows("Already optimal"));
