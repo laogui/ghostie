@@ -1,6 +1,7 @@
 //! Output paths, suffix / subfolder rules, and recursive image discovery.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,7 @@ pub fn safe_subfolder(name: &str) -> Option<String> {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
+            '/' | '\\' | ':' | '\0' => '_',
             _ => c,
         })
         .collect();
@@ -39,7 +40,7 @@ pub fn safe_suffix(suffix: &str) -> String {
         .trim()
         .chars()
         .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
+            '/' | '\\' | ':' | '\0' => '_',
             _ => c,
         })
         .collect()
@@ -80,15 +81,13 @@ pub fn output_path(
         None => parent,
     };
 
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("image");
-    let stem = match options.effective_suffix() {
-        Some(suffix) => format!("{stem}{suffix}"),
-        None => stem.to_string(),
+    let mut file_name = match input.file_stem().filter(|s| !s.is_empty()) {
+        Some(stem) => stem.to_os_string(),
+        None => OsString::from("image"),
     };
+    if let Some(suffix) = options.effective_suffix() {
+        file_name.push(&suffix);
+    }
 
     let same_format = ImageFormat::from_path(input) == Some(concrete);
     let ext = if same_format {
@@ -97,12 +96,13 @@ pub fn output_path(
             .and_then(|e| e.to_str())
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| concrete.extension())
-            .to_string()
     } else {
-        concrete.extension().to_string()
+        concrete.extension()
     };
 
-    Ok(parent.join(format!("{stem}.{ext}")))
+    file_name.push(".");
+    file_name.push(ext);
+    Ok(parent.join(file_name))
 }
 
 /// Live examples shown next to the subfolder and suffix fields.
@@ -111,8 +111,10 @@ pub fn example_names(options: &OptimizeOptions) -> (String, String) {
         OutputFormat::Original => "png",
         other => resolve_format(ImageFormat::Png, other).extension(),
     };
-    let folder = safe_subfolder(&options.subfolder_name).unwrap_or_else(|| "subfolder".into());
-    let sub = format!("/{folder}/example.{ext}");
+    let sub = match safe_subfolder(&options.subfolder_name) {
+        Some(folder) => format!("/{folder}/example.{ext}"),
+        None => format!("example.{ext}"),
+    };
     let suffix = safe_suffix(&options.suffix);
     let suffixed = format!("example{suffix}.{ext}");
     (sub, suffixed)
@@ -122,7 +124,66 @@ pub fn is_supported_image(path: &Path) -> bool {
     ImageFormat::from_path(path).is_some()
 }
 
-/// Files and folders. Folders are scanned recursively, following symlinks with cycle detection.
+fn os_str_starts_with_dot(name: &OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().starts_with(b".")
+    }
+    #[cfg(not(unix))]
+    {
+        name.to_string_lossy().starts_with('.')
+    }
+}
+
+fn os_str_contains_bytes(name: &OsStr, needle: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = name.as_bytes();
+        !needle.is_empty() && bytes.windows(needle.len()).any(|w| w == needle)
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(needle).is_ok_and(|s| name.to_string_lossy().contains(s))
+    }
+}
+
+fn os_str_ends_with_suffix(stem: &OsStr, suffix: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = stem.as_bytes();
+        let suffix_bytes = suffix.as_bytes();
+        bytes.len() > suffix_bytes.len() && bytes.ends_with(suffix_bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        stem.to_str()
+            .is_some_and(|st| st.len() > suffix.len() && st.ends_with(suffix))
+    }
+}
+
+fn is_hidden_or_temp_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        os_str_starts_with_dot(name) || os_str_contains_bytes(name, b".ghostie-tmp")
+    })
+}
+
+fn canonical_parent_join(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::canonicalize(parent)
+        .map(|p| p.join(name))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Files and folders. Folders are scanned recursively without following nested symlinks.
 /// Which files a folder scan leaves out, so dropping a folder that was already
 /// compressed does not feed Ghostie's own results back in (`a-min-min.png`).
 ///
@@ -147,23 +208,44 @@ pub struct ScanReport {
 
 impl ScanFilter {
     pub fn from_options(options: &OptimizeOptions) -> Self {
-        let skip_dir = (options.save_mode == crate::SaveMode::Custom)
-            .then(|| options.custom_directory.trim())
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir)));
-        Self {
-            skip_suffix: options.effective_suffix(),
-            skip_dir_name: options.effective_subfolder(),
-            skip_dir,
+        match options.save_mode {
+            crate::SaveMode::Custom => {
+                let skip_dir = Some(options.custom_directory.trim())
+                    .filter(|dir| !dir.is_empty())
+                    .map(|dir| {
+                        let base = PathBuf::from(dir);
+                        let target = match options.effective_subfolder() {
+                            Some(sub) => base.join(sub),
+                            None => base,
+                        };
+                        fs::canonicalize(&target).unwrap_or(target)
+                    });
+                Self {
+                    skip_suffix: None,
+                    skip_dir_name: None,
+                    skip_dir,
+                }
+            }
+            crate::SaveMode::Original => Self {
+                skip_suffix: options.effective_suffix(),
+                skip_dir_name: options.effective_subfolder(),
+                skip_dir: None,
+            },
         }
     }
 
     fn skips_dir(&self, dir: &Path) -> bool {
-        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if name.starts_with('.') {
+        let Some(name) = dir.file_name() else {
+            return false;
+        };
+        if os_str_starts_with_dot(name) {
             return true;
         }
-        if self.skip_dir_name.as_deref() == Some(name) {
+        if self
+            .skip_dir_name
+            .as_deref()
+            .is_some_and(|skip| name == OsStr::new(skip))
+        {
             return true;
         }
         self.skip_dir
@@ -176,8 +258,7 @@ impl ScanFilter {
             return false;
         };
         file.file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| stem.len() > suffix.len() && stem.ends_with(suffix.as_str()))
+            .is_some_and(|stem| os_str_ends_with_suffix(stem, suffix))
     }
 }
 
@@ -231,7 +312,7 @@ fn collect_one(
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
         return;
     }
-    let meta = match fs::metadata(path) {
+    let sym_meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) => {
             if err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -239,6 +320,25 @@ fn collect_one(
             }
             return;
         }
+    };
+    let is_symlink = sym_meta.file_type().is_symlink();
+    // Recursive folder scans never follow symlinks (PRD IMP-02): prevents
+    // symlink cycles, escaping the scanned folder, and bypassing filters.
+    if !top_level && is_symlink {
+        return;
+    }
+    let meta = if is_symlink {
+        match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    report.permission_denied = true;
+                }
+                return;
+            }
+        }
+    } else {
+        sym_meta
     };
     if meta.is_dir() {
         if !top_level && filter.skips_dir(path) {
@@ -267,17 +367,23 @@ fn collect_one(
     if !meta.is_file() || !is_supported_image(path) {
         return;
     }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        if name.starts_with('.') || name.contains(".ghostie-tmp") {
-            return;
-        }
+    if is_hidden_or_temp_file(path) {
+        return;
     }
     if !top_level && filter.skips_file(path) {
         return;
     }
     let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_symlink && is_hidden_or_temp_file(&key) {
+        return;
+    }
     if seen.insert(key.clone()) {
-        report.files.push(key);
+        let entry = if is_symlink {
+            canonical_parent_join(path)
+        } else {
+            key
+        };
+        report.files.push(entry);
     }
 }
 
@@ -510,5 +616,225 @@ mod tests {
         assert_eq!(format_saved_percent(1000, 1000), "0%");
         assert_eq!(format_saved_percent(100, 110), "+10.0%");
         assert_eq!(format_bytes(1024 * 1024 * 5), "5.00 MB");
+    }
+
+    #[test]
+    fn custom_save_mode_scan_filter_imports_unrelated_web_and_suffix_files_and_skips_output_subfolder(
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("ghostie-scan-custom-web-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Case 1: Built-in Web preset (SaveMode::Custom, subfolder "web", suffix "-min")
+        // must NOT skip unrelated `web/` folders or `*-min.png` files in a dropped source tree.
+        let site = dir.join("site");
+        fs::create_dir_all(site.join("web")).unwrap();
+        fs::write(site.join("web").join("hero.png"), b"png").unwrap();
+        fs::write(site.join("logo-min.png"), b"png").unwrap();
+
+        let web_filter = ScanFilter::from_options(&OptimizeOptions::web());
+        let found = collect_image_files_filtered(std::slice::from_ref(&site), &web_filter, None);
+        let mut names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["hero.png".to_string(), "logo-min.png".to_string()]
+        );
+
+        // Case 2: SaveMode::Custom with subfolder skips ONLY `custom_directory/subfolder`,
+        // not the entire `custom_directory` when scanning its parent.
+        let root = dir.join("root");
+        let photos = root.join("photos");
+        let export = photos.join("export");
+        fs::create_dir_all(&export).unwrap();
+        fs::write(photos.join("raw.png"), b"png").unwrap();
+        fs::write(export.join("done.png"), b"png").unwrap();
+
+        let mut custom_opts = opts();
+        custom_opts.save_mode = SaveMode::Custom;
+        custom_opts.custom_directory = photos.to_string_lossy().into_owned();
+        custom_opts.add_subfolder = true;
+        custom_opts.subfolder_name = "export".into();
+        let custom_filter = ScanFilter::from_options(&custom_opts);
+        let found_root =
+            collect_image_files_filtered(std::slice::from_ref(&root), &custom_filter, None);
+        let root_names: Vec<_> = found_root
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(root_names, vec!["raw.png".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_scan_skips_nested_file_and_dir_symlinks_and_explicit_file_symlink_stays_local() {
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("ghostie-scan-nested-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let external = dir.join("external");
+        let ext_sub = external.join("ext-dir");
+        let proj = dir.join("proj");
+        fs::create_dir_all(&ext_sub).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+
+        let ext_file = external.join("master.png");
+        let ext_hidden = external.join(".secret.png");
+        let ext_min = external.join("photo-min.png");
+        fs::write(&ext_file, b"png").unwrap();
+        fs::write(&ext_hidden, b"png").unwrap();
+        fs::write(&ext_min, b"png").unwrap();
+        fs::write(ext_sub.join("outside.png"), b"png").unwrap();
+        fs::write(proj.join("local.png"), b"png").unwrap();
+
+        // Nested symlinks inside `proj`: file symlink, hidden-target symlink, suffix-target symlink, dir symlink.
+        let file_link = proj.join("icon.png");
+        let hidden_link = proj.join("alias-hidden.png");
+        let min_link = proj.join("alias-min.png");
+        let dir_link = proj.join("linked-sub");
+        symlink(&ext_file, &file_link).unwrap();
+        symlink(&ext_hidden, &hidden_link).unwrap();
+        symlink(&ext_min, &min_link).unwrap();
+        symlink(&ext_sub, &dir_link).unwrap();
+
+        let filter = ScanFilter::from_options(&opts());
+        let found = collect_image_files_filtered(std::slice::from_ref(&proj), &filter, None);
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["local.png".to_string()],
+            "nested file and directory symlinks must be skipped during recursive folder scan"
+        );
+
+        // Explicitly passed file symlink must NOT resolve to external target path (prevents target overwrite/escape).
+        let explicit =
+            collect_image_files_filtered(std::slice::from_ref(&file_link), &filter, None);
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].file_name().unwrap(), "icon.png");
+        assert_ne!(
+            explicit[0],
+            fs::canonicalize(&ext_file).unwrap(),
+            "explicit file symlink must keep its link path rather than resolving to external target"
+        );
+
+        // Explicitly passed symlink pointing to a hidden file must not bypass hidden-file filter.
+        let explicit_hidden =
+            collect_image_files_filtered(std::slice::from_ref(&hidden_link), &filter, None);
+        assert!(
+            explicit_hidden.is_empty(),
+            "explicit symlink to hidden target must be skipped: {explicit_hidden:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colons_are_sanitized_in_subfolder_and_suffix() {
+        for raw in ["D:escape", "C:"] {
+            let cleaned = safe_subfolder(raw).expect("non-empty sanitized subfolder");
+            assert!(
+                !cleaned.contains(':'),
+                "safe_subfolder({raw:?}) still contains colon: {cleaned:?}"
+            );
+        }
+        for raw in [":escape", ":min"] {
+            let cleaned = safe_suffix(raw);
+            assert!(
+                !cleaned.contains(':'),
+                "safe_suffix({raw:?}) still contains colon: {cleaned:?}"
+            );
+        }
+
+        let mut options = opts();
+        options.save_mode = SaveMode::Custom;
+        options.custom_directory = "/out".into();
+        options.add_subfolder = true;
+        options.subfolder_name = "D:escape".into();
+        options.add_suffix = true;
+        options.suffix = ":min".into();
+        let dest = output_path(Path::new("/in/d.png"), &options, ImageFormat::Png).unwrap();
+        assert!(dest.starts_with("/out"), "escaped parent: {dest:?}");
+        assert!(
+            !dest.to_string_lossy().contains(':'),
+            "colon survived in output_path: {dest:?}"
+        );
+    }
+
+    #[test]
+    fn empty_or_invalid_subfolder_example_matches_output_path() {
+        for raw in ["", "   ", ".", "..", "..."] {
+            let mut options = opts();
+            options.add_subfolder = true;
+            options.subfolder_name = raw.into();
+            let (sub, _) = example_names(&options);
+            assert_eq!(
+                sub, "example.png",
+                "subfolder_name={raw:?} should not fabricate a fake subfolder"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_unix_filenames_keep_distinct_stems_and_respect_filters() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let dir = std::env::temp_dir().join(format!("ghostie-non-utf8-{}", std::process::id()));
+        let a = dir.join(OsString::from_vec(b"a_\xff.png".to_vec()));
+        let b = dir.join(OsString::from_vec(b"b_\xff.png".to_vec()));
+        let hidden = dir.join(OsString::from_vec(b".hidden_\xff.png".to_vec()));
+        let tmp = dir.join(OsString::from_vec(b"x.ghostie-tmp-\xff.png".to_vec()));
+        let prev = dir.join(OsString::from_vec(b"a_\xff-min.png".to_vec()));
+        let hidden_dir = dir.join(OsString::from_vec(b".cache_\xff".to_vec()));
+
+        // output_path preserves raw stem bytes so non-UTF-8 files stay distinct (works on all Unix, incl. macOS APFS).
+        let out_a = output_path(&a, &opts(), ImageFormat::Png).unwrap();
+        let out_b = output_path(&b, &opts(), ImageFormat::Png).unwrap();
+        assert_ne!(out_a, out_b);
+        assert_eq!(out_a.file_name().unwrap().as_bytes(), b"a_\xff-min.png");
+        assert_eq!(out_b.file_name().unwrap().as_bytes(), b"b_\xff-min.png");
+
+        // ScanFilter and hidden/temp predicates handle non-UTF-8 names without falling back to empty/false.
+        let filter = ScanFilter::from_options(&opts());
+        assert!(filter.skips_dir(&hidden_dir));
+        assert!(filter.skips_file(&prev));
+        assert!(!filter.skips_file(&a));
+        assert!(is_hidden_or_temp_file(&hidden));
+        assert!(is_hidden_or_temp_file(&tmp));
+        assert!(!is_hidden_or_temp_file(&a));
+
+        // On filesystems that allow non-UTF-8 directory entries (e.g. Linux ext4/tmpfs),
+        // also exercise the full on-disk folder scan end-to-end.
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        if fs::write(&a, b"png").is_ok() {
+            fs::create_dir_all(&hidden_dir).unwrap();
+            fs::write(&b, b"png").unwrap();
+            fs::write(&hidden, b"png").unwrap();
+            fs::write(&tmp, b"png").unwrap();
+            fs::write(&prev, b"png").unwrap();
+            fs::write(hidden_dir.join("inside.png"), b"png").unwrap();
+
+            let found = collect_image_files_filtered(std::slice::from_ref(&dir), &filter, None);
+            let found_names: Vec<Vec<u8>> = found
+                .iter()
+                .map(|p| p.file_name().unwrap().as_bytes().to_vec())
+                .collect();
+            assert_eq!(
+                found_names,
+                vec![b"a_\xff.png".to_vec(), b"b_\xff.png".to_vec()]
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

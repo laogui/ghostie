@@ -75,10 +75,10 @@ impl Error {
                     .unwrap_or_else(|| path.display().to_string());
                 match locale {
                     Locale::ZhCn => format!(
-                        "输出路径已存在同名文件「{name}」，已跳过以防误覆盖。可在「高级选项」中开启「覆盖已存在的目标文件」"
+                        "输出路径已存在同名文件「{name}」，已跳过以防误覆盖。可在「高级」中开启「覆盖已有的输出文件」"
                     ),
                     Locale::En => format!(
-                        "\"{name}\" already exists at the output path and was skipped. Enable \"Overwrite Existing Output Files\" in Advanced Options to replace it"
+                        "\"{name}\" already exists at the output path and was skipped. Enable \"Replace existing output files\" in Advanced to replace it"
                     ),
                 }
             }
@@ -161,5 +161,28 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.localized_message(current_locale()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn target_exists_localized_messages_match_ui_setting_labels() {
+        let err = Error::TargetExists(PathBuf::from("/tmp/photo-min.png"));
+        let zh = err.localized_message(Locale::ZhCn);
+        assert!(zh.contains("「高级」"), "unexpected zh message: {zh}");
+        assert!(
+            zh.contains("「覆盖已有的输出文件」"),
+            "unexpected zh message: {zh}"
+        );
+        let en = err.localized_message(Locale::En);
+        assert!(en.contains("in Advanced "), "unexpected en message: {en}");
+        assert!(
+            en.contains("\"Replace existing output files\""),
+            "unexpected en message: {en}"
+        );
     }
 }
