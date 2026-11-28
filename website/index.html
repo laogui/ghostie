@@ -9,7 +9,7 @@
   <meta name="color-scheme" content="light dark">
   <meta property="og:title" content="Ghostie 幽灵压图 · 本地图片压缩工具">
   <meta property="og:description" content="开源免费的桌面图片压缩工具。图片只在你的电脑上处理，不上传、不注册、没有水印。">
-  <meta property="og:image" content="assets/icon.png">
+  <meta property="og:image" content="https://ghostie.21blog.com/assets/icon.png">
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="apple-touch-icon" href="assets/icon.png">
   <script>
@@ -165,8 +165,13 @@
     .dot:nth-child(2) { background: #febc2e; }
     .dot:nth-child(3) { background: #28c840; }
     .seg { display: flex; gap: 4px; margin-left: auto; padding: 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); }
-    .seg span { font-size: 12px; padding: 2px 8px; border-radius: 4px; color: var(--ink-3); }
-    .seg span.on { background: var(--raised); color: var(--ink); font-weight: 500; }
+    .seg button {
+      appearance: none; border: 0; background: transparent; font: inherit; font-size: 12px;
+      padding: 2px 8px; border-radius: 4px; color: var(--ink-3); cursor: pointer;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease);
+    }
+    .seg button:hover { color: var(--ink-2); }
+    .seg button.on { background: var(--raised); color: var(--ink); font-weight: 500; }
     .wtitle { font-size: 13px; font-weight: 500; color: var(--ink-2); margin-left: 8px; }
     .rows { min-height: 288px; padding: 4px 0; }
     .row {
@@ -175,14 +180,10 @@
     }
     .row + .row { border-top: 1px solid var(--line); }
     @keyframes row-in { from { opacity: 0; transform: translateY(4px); } }
-    .thumb { position: relative; width: 40px; height: 40px; overflow: hidden; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line-hi); }
-    .thumb::before, .thumb::after { content: ""; position: absolute; }
-    .thumb::before { left: 8px; right: 8px; bottom: 8px; height: 16px; background: rgba(238, 240, 235, .32); clip-path: polygon(0 100%, 38% 20%, 58% 58%, 72% 38%, 100% 100%); }
-    .thumb::after { top: 8px; right: 8px; width: 6px; height: 6px; border-radius: 50%; background: rgba(238, 240, 235, .48); }
-    .t1 { background: #55453c; }
-    .t2 { background: #34454e; }
-    .t3 { background: #394b3c; }
-    .t4 { background: #4b4340; }
+    .thumb {
+      display: block; width: 40px; height: 40px; object-fit: cover; border-radius: 8px;
+      background: var(--raised); border: 1px solid var(--line-hi);
+    }
     .name { min-width: 0; }
     .name div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .name small { color: var(--ink-3); font-size: 12px; font-family: var(--mono); }
@@ -221,30 +222,35 @@
     .compare {
       position: relative; aspect-ratio: 1; border-radius: var(--radius); overflow: hidden; user-select: none;
       border: 1px solid var(--line-hi); --x: 50%; background-color: var(--surface);
-      background-image: conic-gradient(var(--checker) 25%, transparent 0 50%, var(--checker) 0 75%, transparent 0);
-      background-size: 24px 24px;
+      box-shadow: var(--window-shadow);
     }
-    .compare .layer { position: absolute; inset: 0; display: grid; place-items: center; }
-    .compare .layer img { width: 72%; height: auto; }
+    .compare .layer { position: absolute; inset: 0; }
+    .compare .layer img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .compare .after { clip-path: inset(0 0 0 var(--x)); }
     .compare .tag {
-      position: absolute; top: 16px; padding: 4px 8px; border-radius: 4px; z-index: 2;
-      font-size: 12px; font-family: var(--mono); background: var(--bg); border: 1px solid var(--line-hi);
+      position: absolute; top: 16px; padding: 4px 10px; border-radius: 6px; z-index: 2;
+      font-size: 12px; font-family: var(--mono); font-variant-numeric: tabular-nums;
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+      border: 1px solid var(--line-hi);
     }
     .compare .tag.l { left: 16px; color: var(--ink-2); }
-    .compare .tag.r { right: 16px; color: var(--accent); }
-    .compare .handle { position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; z-index: 3; pointer-events: none; background: var(--ink); }
+    .compare .tag.r { right: 16px; color: var(--accent); font-weight: 500; }
+    .compare .handle { position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; z-index: 3; pointer-events: none; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .18); }
     .compare .handle::after {
       content: "⟷"; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
       background: var(--ink); color: var(--bg); font-size: 18px; font-weight: 500;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, .24);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .32);
     }
+    .compare:has(input:focus-visible) .handle::after { outline: 2px solid var(--accent); outline-offset: 4px; }
     .compare input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; z-index: 4; margin: 0; }
     .compare .diff {
       position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2;
-      font-size: 12px; font-family: var(--mono); padding: 4px 8px; border-radius: 4px; white-space: nowrap;
-      background: var(--bg); border: 1px solid var(--line-hi); color: var(--ink-2); font-variant-numeric: tabular-nums;
+      font-size: 12px; font-family: var(--mono); padding: 4px 10px; border-radius: 6px; white-space: nowrap;
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+      border: 1px solid var(--line-hi); color: var(--ink-2); font-variant-numeric: tabular-nums;
     }
     .compare .diff b { color: var(--accent); font-weight: 500; }
     .checks { list-style: none; margin-top: 32px; display: grid; gap: 16px; }
@@ -266,7 +272,7 @@
 
     /* 功能 */
     .feature-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 64px; margin-top: 48px; border-top: 1px solid var(--line); }
-    .card, .card.wide, .card.big {
+    .card {
       display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 12px; align-content: start;
       padding: 32px 0; border-bottom: 1px solid var(--line);
     }
@@ -384,28 +390,32 @@
         <h1>更小的体积，<br>不打折的画质</h1>
         <p class="lead">开源免费的桌面图片压缩工具。<br><b>图片只在你的电脑上处理</b><br>不上传、不注册、没有水印。</p>
 
-        <!-- 下载链接由底部脚本中的 DOWNLOADS 统一设置 -->
+        <!-- 下载链接静态直出，并由底部脚本统一同步与按系统排布主按钮 -->
         <div class="downloads">
-          <a class="btn primary" data-os="mac" href="#" aria-label="下载 macOS 版">
+          <a class="btn primary" data-os="mac" href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-macos-arm64.dmg" aria-label="下载 macOS 版">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75s1.79.75 3.01.72c1.24-.02 2.03-1.13 2.79-2.24.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.72zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></svg>
             <span>下载 macOS 版<small>macOS 14 · Apple 芯片</small></span>
           </a>
-          <a class="btn" data-os="win" href="#" aria-label="下载 Windows 版">
+          <a class="btn" data-os="win" href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-windows-x64-setup.exe" aria-label="下载 Windows 版">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.1l7.4-1v7.2H3V5.1zm0 13.8l7.4 1v-7.1H3v6.1zm8.2 1.1L21 21.3v-8.5h-9.8V20zm0-15.9v7.2H21V2.7l-9.8 1.4z"/></svg>
-            <span>下载 Windows 版<small>Windows 10 1809+</small></span>
+            <span>下载 Windows 版<small>Windows 10 1809+ · 安装版</small></span>
           </a>
         </div>
         <p class="meta">
-          Intel Mac 或想要免安装版？<a href="https://github.com/laogui/ghostie/releases/latest" target="_blank" rel="noopener">在这里下载</a>
+          也提供 <a href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-macos-x64.dmg">Intel Mac 版</a> 与 <a href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-windows-x64-portable.zip">Windows 免安装便携版</a>，或查看 <a href="https://github.com/laogui/ghostie/releases/latest" target="_blank" rel="noopener">所有发布包</a>
         </p>
       </div>
 
       <div class="stage">
-        <div class="window" id="window" aria-hidden="true">
+        <div class="window" id="window" aria-label="Ghostie 批量压缩效果演示">
           <div class="titlebar">
-            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span class="dot" aria-hidden="true"></span><span class="dot" aria-hidden="true"></span><span class="dot" aria-hidden="true"></span>
             <span class="wtitle">Ghostie</span>
-            <div class="seg"><span class="on">默认</span><span>网页优化</span><span>极限压缩</span></div>
+            <div class="seg" id="demo-presets" role="group" aria-label="切换演示预设">
+              <button type="button" class="on" data-preset="default" aria-pressed="true">均衡</button>
+              <button type="button" data-preset="web" aria-pressed="false">网页优化</button>
+              <button type="button" data-preset="extreme" aria-pressed="false">极限压缩</button>
+            </div>
           </div>
           <div class="rows" id="rows"></div>
           <div class="footer-bar"><span id="status">等待图片…</span><span>已节省 <b id="total">0 KB</b></span></div>
@@ -435,14 +445,15 @@
           <li><span><b>细节到位</b>：保留 ICC 色彩配置，16 位 PNG 输出依然是 16 位</span></li>
         </ul>
       </div>
+      <!-- CC0 开源微距样张（Wikimedia Commons: Butterfly on a yellow flower in macro），由 Ghostie 实际无损优化：909 KB → 509 KB，逐像素差异 0 -->
       <div class="compare reveal d1" id="compare">
-        <div class="layer before"><img src="assets/icon.png" alt="原图" draggable="false"></div>
-        <div class="layer after"><img src="assets/icon.png" alt="压缩后" draggable="false"></div>
-        <span class="tag l">原图</span>
-        <span class="tag r">压缩后</span>
+        <div class="layer before"><img src="assets/compare-before.png" alt="无损优化前原图（909 KB）" width="640" height="640" loading="lazy" decoding="async" draggable="false"></div>
+        <div class="layer after"><img src="assets/compare-after.png" alt="Ghostie 无损优化后（509 KB）" width="640" height="640" loading="lazy" decoding="async" draggable="false"></div>
+        <span class="tag l">原图 · 909 KB</span>
+        <span class="tag r">压缩后 · 509 KB (−43.9%)</span>
         <div class="handle"></div>
         <span class="diff">像素差异 <b>0</b></span>
-        <input type="range" min="0" max="100" value="50" aria-label="拖动对比原图与压缩后">
+        <input type="range" min="0" max="100" value="50" aria-label="拖动对比原图与无损压缩后">
       </div>
     </div>
   </section>
@@ -481,7 +492,7 @@
         <h2>日常压图要用的，<br>都在这里了</h2>
       </div>
       <div class="feature-list">
-        <div class="card big reveal">
+        <div class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div>
           <h3>只在你的电脑上处理</h3>
           <p>断网也能用。图片从头到尾不离开本机，<br>不用注册账号，也不收集任何数据。</p>
@@ -491,7 +502,7 @@
           <h3>原生，轻快</h3>
           <p>Rust 编写，GPU 渲染界面。没有 Electron，也没有 WebView，点开就能用。</p>
         </div>
-        <div class="card wide reveal">
+        <div class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11M4 17h7"/><path d="M15 3l4 4-4 4"/><path d="M11 13l4 4-4 4"/></svg></div>
           <h3>转格式，改尺寸</h3>
           <p>一键转成更适合网页的 WebP、AVIF，画质分别可调。顺手缩放尺寸，可以只缩小、不放大。</p>
@@ -500,23 +511,28 @@
             <span class="lbl">输出</span><div class="col"><span class="fmt out">PNG</span><span class="fmt out">WebP</span><span class="fmt out">AVIF</span><span class="fmt out">JPEG</span></div>
           </div>
         </div>
-        <div class="card wide reveal d1">
+        <div class="card reveal d1">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></svg></div>
           <h3>预设，一键切换</h3>
           <p>常用场景已经调好，也能按自己的工作流存几套，改完自动保存。</p>
-          <div class="presets"><span>默认</span><span>网页优化</span><span>极限压缩</span><span>+ 自定义</span></div>
+          <div class="presets"><span>均衡</span><span>网页优化</span><span>极限压缩</span><span>+ 自定义</span></div>
         </div>
         <div class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg></div>
           <h3>不会弄坏原图</h3>
-          <p>先写临时文件再替换，中途出错原图也完好。压完反而变大？那就保留原文件。</p>
+          <p>先写临时文件再原子替换，中途出错原图也完好。压完反而变大？自动保留原文件。</p>
         </div>
         <div class="card reveal d1">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/><path d="M12 7v10"/><path d="M8 10.5l4-3.5 4 3.5"/></svg></div>
+          <h3>色彩与方向不跑偏</h3>
+          <p>保留 ICC 广色域配置、EXIF 拍摄方向、16 位色深与 APNG 动图帧，安全清理隐私元数据不偏色。</p>
+        </div>
+        <div class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
           <h3>批量处理</h3>
           <p>文件夹会递归扫描，几百张图一次拖进来。同名文件默认跳过，不会误覆盖。</p>
         </div>
-        <div class="card reveal d2">
+        <div class="card reveal d1">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg></div>
           <h3>中文 / English</h3>
           <p>界面支持简体中文和英文，浅色、深色或跟随系统，随你喜欢。</p>
@@ -532,17 +548,17 @@
         <h2>让小幽灵帮你<br>把图片变小</h2>
         <p class="sub">MIT 开源，代码都在 GitHub。没有订阅、内购，也没有水印。</p>
         <div class="downloads">
-          <a class="btn primary" data-os="mac" href="#">
+          <a class="btn primary" data-os="mac" href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-macos-arm64.dmg">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75s1.79.75 3.01.72c1.24-.02 2.03-1.13 2.79-2.24.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.72zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></svg>
             <span>下载 macOS 版<small>macOS 14 · Apple 芯片</small></span>
           </a>
-          <a class="btn" data-os="win" href="#">
+          <a class="btn" data-os="win" href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-windows-x64-setup.exe">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.1l7.4-1v7.2H3V5.1zm0 13.8l7.4 1v-7.1H3v6.1zm8.2 1.1L21 21.3v-8.5h-9.8V20zm0-15.9v7.2H21V2.7l-9.8 1.4z"/></svg>
-            <span>下载 Windows 版<small>Windows 10 1809+</small></span>
+            <span>下载 Windows 版<small>Windows 10 1809+ · 安装版</small></span>
           </a>
         </div>
         <p class="note">
-          安装包暂未签名，首次打开如遇安全提示，<a href="https://github.com/laogui/ghostie#下载" target="_blank" rel="noopener">看这里怎么处理</a>
+          其他版本：<a href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-macos-x64.dmg">Intel Mac</a> · <a href="https://github.com/laogui/ghostie/releases/latest/download/Ghostie-windows-x64-portable.zip">Windows 便携版</a> · 安装包暂未签名，首次打开如遇安全提示，<a href="https://github.com/laogui/ghostie#下载" target="_blank" rel="noopener">看这里怎么处理</a>
         </p>
       </div>
     </div>
@@ -622,13 +638,29 @@
     const cmp = document.getElementById('compare');
     cmp.querySelector('input').addEventListener('input', e => cmp.style.setProperty('--x', e.target.value + '%'));
 
-    // 演示窗口：图片依次拖入 → 并行压缩 → 汇总，循环播放（数字仅为演示）
-    const FILES = [
-      { n: 'hero-banner.png',       d: '2400 × 1200', from: 3891, to: 1245, c: 't1', ms: 1700 },
-      { n: 'app-screenshot@2x.png', d: '2880 × 1800', from: 2458, to: 1131, c: 't2', ms: 2100 },
-      { n: 'icon-sprite.png',       d: '1024 × 1024', from: 812,  to: 396,  c: 't3', ms: 1200 },
-      { n: 'illustration-final.png',d: '1600 × 1600', from: 1946, to: 873,  c: 't4', ms: 2600 },
-    ];
+    // 演示窗口：4 张 CC0 开源实拍缩略图（Wikimedia Commons），支持点击切换预设实时预览（数字仅为演示）
+    const DEMO_PRESETS = {
+      default: [
+        { n: 'matterhorn-sunset.png', d: '2400 × 1600', from: 3891, to: 2140, img: 'assets/demo-1.jpg', ms: 1500 },
+        { n: 'eye-museum-glass.png',  d: '2200 × 1650', from: 2860, to: 1612, img: 'assets/demo-2.jpg', ms: 1850 },
+        { n: 'forest-botanical.png',  d: '1600 × 2400', from: 2190, to: 1185, img: 'assets/demo-3.jpg', ms: 1250 },
+        { n: 'berlin-latte.png',      d: '1600 × 1600', from: 1946, to: 1098, img: 'assets/demo-4.jpg', ms: 2100 },
+      ],
+      web: [
+        { n: 'matterhorn-sunset.webp', d: '1920 × 1280 · WebP', from: 3891, to: 312, img: 'assets/demo-1.jpg', ms: 1100 },
+        { n: 'eye-museum-glass.webp',  d: '1920 × 1440 · WebP', from: 2860, to: 268, img: 'assets/demo-2.jpg', ms: 1350 },
+        { n: 'forest-botanical.webp',  d: '1600 × 2400 · WebP', from: 2190, to: 294, img: 'assets/demo-3.jpg', ms: 950 },
+        { n: 'berlin-latte.webp',      d: '1600 × 1600 · WebP', from: 1946, to: 186, img: 'assets/demo-4.jpg', ms: 1550 },
+      ],
+      extreme: [
+        { n: 'matterhorn-sunset.png', d: '2400 × 1600 · Zopfli', from: 3891, to: 1828, img: 'assets/demo-1.jpg', ms: 2000 },
+        { n: 'eye-museum-glass.png',  d: '2200 × 1650 · Zopfli', from: 2860, to: 1396, img: 'assets/demo-2.jpg', ms: 2300 },
+        { n: 'forest-botanical.png',  d: '1600 × 2400 · Zopfli', from: 2190, to: 1012, img: 'assets/demo-3.jpg', ms: 1650 },
+        { n: 'berlin-latte.png',      d: '1600 × 1600 · Zopfli', from: 1946, to: 942,  img: 'assets/demo-4.jpg', ms: 2500 },
+      ],
+    };
+    let activePreset = 'default';
+    let demoEpoch = 0;
     const rowsEl = document.getElementById('rows');
     const totalEl = document.getElementById('total');
     const statusEl = document.getElementById('status');
@@ -639,7 +671,7 @@
     function makeRow(f) {
       const row = document.createElement('div');
       row.className = 'row';
-      row.innerHTML = `<div class="thumb ${f.c}"></div>
+      row.innerHTML = `<img class="thumb" src="${f.img}" alt="" width="40" height="40" decoding="async">
         <div class="name"><div>${f.n}</div><small>${f.d}</small><div class="bar"><i></i></div></div>
         <div class="size">${fmt(f.from)}</div><div class="save">排队中</div>`;
       rowsEl.appendChild(row);
@@ -652,16 +684,17 @@
       row.querySelector('.save').textContent = '−' + Math.round((1 - f.to / f.from) * 100) + '%';
     }
 
-    function setTotal(saved, done) {
+    function setTotal(files, saved, done) {
       totalEl.textContent = fmt(saved);
-      statusEl.textContent = `${FILES.length} 张图片 · ${done === FILES.length ? '全部完成' : '已完成 ' + done}`;
+      statusEl.textContent = `${files.length} 张图片 · ${done === files.length ? '全部完成' : '已完成 ' + done}`;
     }
 
-    function compress(row, f, onTick) {
+    function compress(row, f, epoch, onTick) {
       return new Promise(resolve => {
         const bar = row.querySelector('.bar i'), size = row.querySelector('.size'), save = row.querySelector('.save');
         const t0 = performance.now();
         (function frame(now) {
+          if (epoch !== demoEpoch) { resolve(); return; }
           const t = Math.min((now - t0) / f.ms, 1), k = ease(t);
           bar.style.transform = `scaleX(${t})`;
           size.textContent = fmt(f.from - (f.from - f.to) * k);
@@ -672,29 +705,65 @@
       });
     }
 
-    async function demo() {
+    async function runDemo(epoch) {
+      const files = DEMO_PRESETS[activePreset];
       if (reduceMotion) {
-        FILES.forEach(f => finish(makeRow(f), f));
-        setTotal(FILES.reduce((s, f) => s + f.from - f.to, 0), FILES.length);
+        rowsEl.style.transition = 'none';
+        rowsEl.style.opacity = 1;
+        rowsEl.innerHTML = '';
+        files.forEach(f => finish(makeRow(f), f));
+        setTotal(files, files.reduce((s, f) => s + f.from - f.to, 0), files.length);
         return;
       }
-      while (true) {
-        rowsEl.innerHTML = ''; rowsEl.style.opacity = 1;
+      while (epoch === demoEpoch) {
+        const current = DEMO_PRESETS[activePreset];
+        rowsEl.style.transition = 'none';
+        rowsEl.style.opacity = 1;
+        rowsEl.innerHTML = '';
         totalEl.textContent = '0 KB'; statusEl.textContent = '等待图片…';
-        await sleep(600);
-        const rows = [];
-        for (const f of FILES) { rows.push(makeRow(f)); statusEl.textContent = `已添加 ${rows.length} 张图片`; await sleep(160); }
         await sleep(500);
-        const saved = FILES.map(() => 0); let done = 0;
-        await Promise.all(FILES.map((f, i) => sleep(i * 180).then(() => compress(rows[i], f, v => {
-          saved[i] = v; setTotal(saved.reduce((a, b) => a + b, 0), done);
-        })).then(() => setTotal(saved.reduce((a, b) => a + b, 0), ++done))));
-        await sleep(3800);
-        rowsEl.style.transition = 'opacity .5s'; rowsEl.style.opacity = 0;
-        await sleep(600);
+        if (epoch !== demoEpoch) return;
+        const rows = [];
+        for (const f of current) {
+          rows.push(makeRow(f));
+          statusEl.textContent = `已添加 ${rows.length} 张图片`;
+          await sleep(140);
+          if (epoch !== demoEpoch) return;
+        }
+        await sleep(450);
+        if (epoch !== demoEpoch) return;
+        const saved = current.map(() => 0); let done = 0;
+        await Promise.all(current.map((f, i) => sleep(i * 160).then(() => {
+          if (epoch !== demoEpoch) return;
+          return compress(rows[i], f, epoch, v => {
+            saved[i] = v; setTotal(current, saved.reduce((a, b) => a + b, 0), done);
+          });
+        }).then(() => {
+          if (epoch !== demoEpoch) return;
+          setTotal(current, saved.reduce((a, b) => a + b, 0), ++done);
+        })));
+        if (epoch !== demoEpoch) return;
+        await sleep(3600);
+        if (epoch !== demoEpoch) return;
+        rowsEl.style.transition = 'opacity .45s'; rowsEl.style.opacity = 0;
+        await sleep(500);
       }
     }
-    demo();
+
+    document.querySelectorAll('#demo-presets button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.preset;
+        if (!DEMO_PRESETS[next] || next === activePreset) return;
+        activePreset = next;
+        document.querySelectorAll('#demo-presets button').forEach(b => {
+          const on = b === btn;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        runDemo(++demoEpoch);
+      });
+    });
+    runDemo(++demoEpoch);
 
     // 轻提示
     function toast(msg) {
