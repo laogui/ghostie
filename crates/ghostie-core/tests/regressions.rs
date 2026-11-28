@@ -1567,3 +1567,545 @@ fn probe_header_bounded_limits_and_structured_error_localization() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn webp_oversized_edge_returns_error_without_panicking_batch() {
+    let dir = scratch("webp-max-dim");
+    let wide_path = dir.join("wide.png");
+    let normal_path = dir.join("normal.png");
+    // 16384x16 is valid under MAX_EDGE (32768) and MAX_PIXELS (100M),
+    // but exceeds WebP's 16,383 px maximum edge limit.
+    let wide_rgba = vec![128u8; 16_384 * 16 * 4];
+    let wide_png = encode_png_rgba(16_384, 16, &wide_rgba).unwrap();
+    fs::write(&wide_path, &wide_png).unwrap();
+    fs::write(&normal_path, png(90)).unwrap();
+
+    let opts = OptimizeOptions {
+        output_format: OutputFormat::Webp,
+        add_suffix: true,
+        resize_width: 0,
+        resize_height: 0,
+        ..Default::default()
+    };
+    let err = optimize_file(&wide_path, &opts, &|_| {}).unwrap_err();
+    assert!(matches!(err, Error::OutputTooLarge), "got {err:?}");
+    assert!(!dir.join("wide-min.webp").exists());
+
+    // In a batch, the oversized WebP fails cleanly while sibling items succeed.
+    let (tx, rx) = mpsc::channel();
+    run_batch(
+        vec![BatchItem::new(1, wide_path), BatchItem::new(2, normal_path)],
+        OptimizeOptions {
+            threads: ThreadSetting::Fixed(2),
+            ..opts
+        },
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    let events: Vec<_> = rx.iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, JobEvent::Failed { id: 1, .. })),
+        "oversized WebP must emit Failed: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, JobEvent::Finished { id: 2, .. })),
+        "normal sibling must still finish: {events:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn truncated_ftyp_buffers_do_not_panic_in_sniff_probe_or_optimize() {
+    let dir = scratch("truncated-ftyp");
+    for len in [13usize, 14, 15] {
+        let mut buf = b"\x00\x00\x00\x18ftypavif000".to_vec();
+        buf.truncate(len);
+        let path = dir.join(format!("trunc_{len}.avif"));
+        fs::write(&path, &buf).unwrap();
+
+        assert_eq!(sniff_format(&buf, &path), None);
+        let probed = probe_header(&path);
+        assert_eq!(probed.file_size, len as u64);
+        let err = optimize_file(&path, &OptimizeOptions::default(), &|_| {}).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedFormat),
+            "len={len}: {err:?}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn exif_orientation_drives_resize_decision_and_outcome_action() {
+    use image::GenericImageView;
+
+    let dir = scratch("exif-resize-decision");
+    // Stored as 40x20 with EXIF orientation 6 (Rotate90) -> displayed as 20x40.
+    let original = jpeg_with_exif_orientation(40, 20, 6);
+    let input = dir.join("portrait.jpg");
+    fs::write(&input, &original).unwrap();
+
+    // Direction A: displayed height is 40 > 30, so FitHeight(30) with shrink_only MUST resize to 15x30.
+    let shrunk = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            resize_width: 0,
+            resize_height: 30,
+            shrink_only: true,
+            suffix: "-shrunk".into(),
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(shrunk.action, OutcomeAction::Resized);
+    assert_eq!((shrunk.width, shrunk.height), (15, 30));
+    let shrunk_img = image::open(&shrunk.output).unwrap();
+    assert_eq!(shrunk_img.dimensions(), (15, 30));
+
+    // Direction B: displayed width is 20 <= 30, so FitWidth(30) with shrink_only MUST NOT resize
+    // or lossily re-encode; it must copy original bytes untouched.
+    let kept = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            resize_width: 30,
+            resize_height: 0,
+            shrink_only: true,
+            keep_original_if_bigger: true,
+            suffix: "-kept".into(),
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(kept.action, OutcomeAction::Copied);
+    assert_eq!((kept.width, kept.height), (20, 40));
+    assert_eq!(
+        fs::read(&kept.output).unwrap(),
+        original,
+        "must not lossily re-encode when post-orientation resize is a no-op"
+    );
+
+    // Direction C: Exact(40, 20) with shrink_only=false differs from displayed 20x40, so MUST resize.
+    let exact = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            resize_width: 40,
+            resize_height: 20,
+            shrink_only: false,
+            suffix: "-exact".into(),
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(exact.action, OutcomeAction::Resized);
+    assert_eq!((exact.width, exact.height), (40, 20));
+    assert_eq!(image::open(&exact.output).unwrap().dimensions(), (40, 20));
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn webp_strip_preserves_exif_orientation_and_removes_other_metadata() {
+    let dir = scratch("webp-exif-orientation");
+    let mut webp = webp_with_icc(DISPLAY_P3_V4_ICC);
+    // Build an EXIF chunk with Orientation = 6 (Rotate90) plus bulky private metadata.
+    let mut exif = b"II*\0".to_vec();
+    exif.extend_from_slice(&8u32.to_le_bytes());
+    exif.extend_from_slice(&1u16.to_le_bytes());
+    exif.extend_from_slice(&0x0112u16.to_le_bytes());
+    exif.extend_from_slice(&3u16.to_le_bytes());
+    exif.extend_from_slice(&1u32.to_le_bytes());
+    exif.extend_from_slice(&6u16.to_le_bytes());
+    exif.extend_from_slice(&[0, 0]);
+    exif.extend_from_slice(&0u32.to_le_bytes());
+    exif.extend_from_slice(b"SECRET_CAMERA_SERIAL_9999");
+    exif.resize(2001, b'P');
+    let xmp = vec![b'X'; 501];
+    append_webp_chunk(&mut webp, b"EXIF", &exif, 0x08);
+    append_webp_chunk(&mut webp, b"XMP ", &xmp, 0x04);
+
+    let input = dir.join("rotated.webp");
+    fs::write(&input, &webp).unwrap();
+    let before_rgba = image::load_from_memory(&webp).unwrap().to_rgba8();
+
+    for (label, opts) in [
+        (
+            "safe",
+            OptimizeOptions {
+                output_format: OutputFormat::Original,
+                strip: StripMode::Safe,
+                suffix: "-safe".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "extreme",
+            OptimizeOptions {
+                add_subfolder: false,
+                add_suffix: true,
+                suffix: "-extreme".into(),
+                zopfli: false,
+                ..OptimizeOptions::extreme()
+            },
+        ),
+    ] {
+        let res = optimize_file(&input, &opts, &|_| {}).unwrap();
+        assert_eq!(res.action, OutcomeAction::Optimized, "{label}");
+        assert!(res.new_size < res.original_size, "{label}");
+        let out = fs::read(&res.output).unwrap();
+        assert!(!out.windows(4).any(|w| w == b"XMP "), "{label}");
+        assert!(
+            !out.windows(20).any(|w| w == b"SECRET_CAMERA_SERIAL"),
+            "{label}: private EXIF payload must be stripped"
+        );
+        assert_ne!(out[20] & 0x08, 0, "{label}: VP8X EXIF flag must stay set");
+        assert_eq!(out[20] & 0x04, 0, "{label}: VP8X XMP flag must be cleared");
+        assert_eq!(
+            read_icc(&out).as_deref(),
+            Some(DISPLAY_P3_V4_ICC),
+            "{label}"
+        );
+        assert_eq!(
+            image::load_from_memory(&out).unwrap().to_rgba8(),
+            before_rgba,
+            "{label}"
+        );
+        use image::ImageDecoder;
+        let mut decoder = image::ImageReader::new(std::io::Cursor::new(&out))
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(
+            decoder.orientation().unwrap(),
+            image::metadata::Orientation::Rotate90,
+            "{label}: orientation must survive WebP strip"
+        );
+
+        // Idempotent: stripping a second time produces Copied with identical bytes.
+        let second = optimize_file(
+            &res.output,
+            &OptimizeOptions {
+                output_format: OutputFormat::Original,
+                strip: StripMode::All,
+                suffix: "-again".into(),
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(second.action, OutcomeAction::Copied, "{label} second pass");
+        assert_eq!(
+            fs::read(&second.output).unwrap(),
+            out,
+            "{label} second pass"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn avif_resize_returns_decode_unsupported_while_non_resize_copies() {
+    let dir = scratch("avif-resize");
+    let input = dir.join("photo.avif");
+    let mut avif = vec![0, 0, 0, 24];
+    avif.extend_from_slice(b"ftypavif");
+    avif.extend_from_slice(&[0, 0, 0, 0]);
+    avif.extend_from_slice(b"avifmif1");
+    avif.extend_from_slice(b"not-a-real-payload");
+    fs::write(&input, &avif).unwrap();
+
+    for format in [OutputFormat::Original, OutputFormat::Avif] {
+        let err = optimize_file(
+            &input,
+            &OptimizeOptions {
+                output_format: format,
+                resize_width: 100,
+                resize_height: 0,
+                shrink_only: true,
+                add_suffix: true,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::AvifDecodeUnsupported),
+            "{format:?}: got {err:?}"
+        );
+    }
+
+    // Without resize, keeping Original or Avif still copies intact.
+    let copied = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Original,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(copied.action, OutcomeAction::Copied);
+    assert_eq!(fs::read(&copied.output).unwrap(), avif);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sixteen_bit_grayscale_and_grayscale_alpha_pngs_stay_sixteen_bit_when_resized() {
+    let dir = scratch("sixteen-gray");
+
+    let l16_path = dir.join("gray16.png");
+    let l16_img = image::ImageBuffer::<image::Luma<u16>, _>::from_fn(16, 16, |x, y| {
+        image::Luma([x as u16 * 4000 + y as u16 * 17 + 1])
+    });
+    image::DynamicImage::ImageLuma16(l16_img)
+        .save(&l16_path)
+        .unwrap();
+
+    let la16_path = dir.join("gray_alpha16.png");
+    let la16_img = image::ImageBuffer::<image::LumaA<u16>, _>::from_fn(16, 16, |x, y| {
+        image::LumaA([x as u16 * 4000 + 1, y as u16 * 3000 + 2])
+    });
+    image::DynamicImage::ImageLumaA16(la16_img)
+        .save(&la16_path)
+        .unwrap();
+
+    for path in [&l16_path, &la16_path] {
+        let result = optimize_file(
+            path,
+            &OptimizeOptions {
+                resize_width: 8,
+                add_suffix: true,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(result.action, OutcomeAction::Resized);
+        let out = image::open(&result.output).unwrap();
+        let bpc = out.color().bytes_per_pixel() / out.color().channel_count();
+        assert_eq!(
+            bpc,
+            2,
+            "{}: expected 16-bit output, got {:?}",
+            path.display(),
+            out.color()
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn png_strip_safe_keeps_display_hints_and_color_while_all_is_strict_subset() {
+    let mut src = encode_png_rgba(8, 8, &[120u8; 8 * 8 * 4]).unwrap();
+    let idat_pos = src.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    let mut extras = Vec::new();
+    // gAMA (4 bytes: 45455 = 1/2.2)
+    push_png_chunk(&mut extras, b"gAMA", &45_455u32.to_be_bytes());
+    // cHRM (32 bytes: sRGB chromaticities)
+    let mut chrm = Vec::with_capacity(32);
+    for v in [31270u32, 32900, 64000, 33000, 30000, 60000, 15000, 6000] {
+        chrm.extend_from_slice(&v.to_be_bytes());
+    }
+    push_png_chunk(&mut extras, b"cHRM", &chrm);
+    // sBIT (4 bytes for RGBA8)
+    push_png_chunk(&mut extras, b"sBIT", &[8, 8, 8, 8]);
+    // bKGD (6 bytes for RGBA8: R, G, B u16 BE)
+    push_png_chunk(&mut extras, b"bKGD", &[0, 255, 0, 255, 0, 255]);
+    // Private tEXt chunk
+    push_png_chunk(&mut extras, b"tEXt", b"Author\0SecretName");
+    src.splice(idat_pos..idat_pos, extras);
+
+    let safe_out = optimize_png_bytes(
+        &src,
+        &OptimizeOptions {
+            strip: StripMode::Safe,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let safe_chunks = png_chunk_names(&safe_out);
+    assert!(
+        safe_chunks.contains(b"gAMA"),
+        "Safe lost gAMA: {safe_chunks:?}"
+    );
+    assert!(
+        safe_chunks.contains(b"cHRM"),
+        "Safe lost cHRM: {safe_chunks:?}"
+    );
+    assert!(
+        safe_chunks.contains(b"bKGD"),
+        "Safe lost bKGD: {safe_chunks:?}"
+    );
+    assert!(
+        safe_chunks.contains(b"sBIT"),
+        "Safe lost sBIT: {safe_chunks:?}"
+    );
+    assert!(
+        !safe_chunks.contains(b"tEXt"),
+        "Safe kept tEXt: {safe_chunks:?}"
+    );
+
+    let all_out = optimize_png_bytes(
+        &src,
+        &OptimizeOptions {
+            strip: StripMode::All,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let all_chunks = png_chunk_names(&all_out);
+    assert!(
+        all_chunks.contains(b"gAMA"),
+        "All lost gAMA: {all_chunks:?}"
+    );
+    assert!(
+        all_chunks.contains(b"cHRM"),
+        "All lost cHRM: {all_chunks:?}"
+    );
+    assert!(
+        !all_chunks.contains(b"bKGD"),
+        "All kept bKGD: {all_chunks:?}"
+    );
+    assert!(
+        !all_chunks.contains(b"sBIT"),
+        "All kept sBIT: {all_chunks:?}"
+    );
+    assert!(
+        !all_chunks.contains(b"tEXt"),
+        "All kept tEXt: {all_chunks:?}"
+    );
+}
+
+#[test]
+fn embed_webp_icc_handles_short_vp8x_and_replaces_existing_iccp() {
+    // 20..=29 byte VP8X buffers must return None rather than panicking.
+    for len in [20usize, 24, 29] {
+        let mut short = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00".to_vec();
+        short.resize(len, 0);
+        let riff_len = (len - 8) as u32;
+        short[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        assert_eq!(embed_webp_icc(&short, DISPLAY_P3_V4_ICC, 4, 4), None);
+    }
+
+    // Embedding ICC into a WebP that already has an ICCP chunk replaces it cleanly.
+    let first = webp_with_icc(&[1u8; 64]);
+    let replaced = embed_webp_icc(&first, DISPLAY_P3_V4_ICC, 16, 12).unwrap();
+    assert_eq!(
+        replaced.windows(4).filter(|w| *w == b"ICCP").count(),
+        1,
+        "must not emit duplicate ICCP chunks"
+    );
+    assert_eq!(read_icc(&replaced).as_deref(), Some(DISPLAY_P3_V4_ICC));
+    image::load_from_memory(&replaced).unwrap();
+}
+
+#[test]
+fn inplace_passthrough_returns_untouched_without_modifying_file() {
+    let dir = scratch("inplace-untouched");
+    let bmp_path = dir.join("pic.bmp");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30])))
+        .save(&bmp_path)
+        .unwrap();
+    let bmp_bytes = fs::read(&bmp_path).unwrap();
+
+    let jpg_path = dir.join("pic.jpg");
+    let jpg_bytes = jpeg_with_icc(DISPLAY_P3_V4_ICC);
+    fs::write(&jpg_path, &jpg_bytes).unwrap();
+
+    for keep_bigger in [true, false] {
+        let bmp_res = optimize_file(
+            &bmp_path,
+            &OptimizeOptions {
+                output_format: OutputFormat::Original,
+                add_suffix: false,
+                strip: StripMode::None,
+                keep_original_if_bigger: keep_bigger,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            bmp_res.action,
+            OutcomeAction::Untouched,
+            "keep_bigger={keep_bigger}"
+        );
+        assert!(bmp_res.kept_original);
+        assert_eq!(fs::read(&bmp_path).unwrap(), bmp_bytes);
+
+        let jpg_res = optimize_file(
+            &jpg_path,
+            &OptimizeOptions {
+                output_format: OutputFormat::Original,
+                add_suffix: false,
+                strip: StripMode::None,
+                keep_original_if_bigger: keep_bigger,
+                ..Default::default()
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            jpg_res.action,
+            OutcomeAction::Untouched,
+            "keep_bigger={keep_bigger}"
+        );
+        assert!(jpg_res.kept_original);
+        assert_eq!(fs::read(&jpg_path).unwrap(), jpg_bytes);
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn paths_equal_handles_symlinks_nonexistent_leaves_and_platform_case() {
+    let dir = scratch("paths-equal");
+    let real = dir.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let file = real.join("Photo.PNG");
+    fs::write(&file, png(42)).unwrap();
+
+    assert!(paths_equal(&file, &file));
+    assert!(paths_equal(
+        &file,
+        &real.join("..").join("real").join("Photo.PNG")
+    ));
+    assert!(!paths_equal(&file, &real.join("other.png")));
+
+    #[cfg(unix)]
+    {
+        let link_dir = dir.join("link-dir");
+        std::os::unix::fs::symlink(&real, &link_dir).unwrap();
+        assert!(paths_equal(&file, &link_dir.join("Photo.PNG")));
+        // Non-existent leaf under symlinked directory resolves equal to real directory.
+        assert!(paths_equal(
+            &real.join("new-output.png"),
+            &link_dir.join("new-output.png")
+        ));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        assert!(paths_equal(&file, &real.join("photo.png")));
+        assert!(paths_equal(
+            &real.join("Future.PNG"),
+            &real.join("future.png")
+        ));
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

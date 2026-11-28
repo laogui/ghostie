@@ -30,6 +30,8 @@ use crate::{Error, InterlaceMode, OptimizeOptions, StripMode};
 pub const MAX_PIXELS: u64 = 100_000_000;
 /// Largest single edge the pipeline will decode or allocate.
 pub const MAX_EDGE: u32 = 32_768;
+/// Largest edge supported by the WebP bitstream (14-bit width/height).
+pub const WEBP_MAX_DIMENSION: u32 = 16_383;
 /// Largest input file size (512 MiB) read into memory.
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Approximate cap (~1.5 GiB) on concurrent decoded pixel buffers across a batch.
@@ -110,7 +112,7 @@ pub fn sniff_format(bytes: &[u8], path: &Path) -> Option<ImageFormat> {
     if bytes.len() > 4 && (&bytes[0..4] == b"II*\0" || &bytes[0..4] == b"MM\0*") {
         return Some(ImageFormat::Tiff);
     }
-    if bytes.len() > 12 && &bytes[4..8] == b"ftyp" && is_avif_ftyp(bytes) {
+    if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" && is_avif_ftyp(bytes) {
         return Some(ImageFormat::Avif);
     }
     let _ = path;
@@ -120,6 +122,9 @@ pub fn sniff_format(bytes: &[u8], path: &Path) -> Option<ImageFormat> {
 /// `mif1` / `msf1` are generic HEIF brands that HEIC photos use too, so an
 /// AVIF file must name `avif` / `avis` as its major or a compatible brand.
 fn is_avif_ftyp(bytes: &[u8]) -> bool {
+    if bytes.len() < 16 {
+        return false;
+    }
     let size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
     let end = size.clamp(16, bytes.len());
     let major = &bytes[8..12];
@@ -342,8 +347,10 @@ pub enum OutcomeAction {
     Converted,
     /// Same format, resized and re-encoded.
     Resized,
-    /// Nothing to optimize for this format: the original bytes were copied.
+    /// Nothing to optimize for this format: the original bytes were copied to a new target.
     Copied,
+    /// Nothing to optimize for this format and the destination is the source itself: left untouched.
+    Untouched,
     /// Pure optimization did not shrink an in-place file: it was left untouched.
     NotSmallerUntouched,
     /// Pure optimization did not shrink: the original bytes were saved to the target.
@@ -355,7 +362,7 @@ impl OutcomeAction {
     pub const fn kept_original(self) -> bool {
         matches!(
             self,
-            Self::Copied | Self::NotSmallerUntouched | Self::NotSmallerCopied
+            Self::Copied | Self::Untouched | Self::NotSmallerUntouched | Self::NotSmallerCopied
         )
     }
 
@@ -613,7 +620,7 @@ pub fn input_overwrites_source(input: &Path, options: &OptimizeOptions) -> bool 
     ) else {
         return false;
     };
-    paths_equal(input, &dest) || path_key(input) == path_key(&dest)
+    paths_equal(input, &dest)
 }
 
 /// True when any item in `items` will write back over its own source file.
@@ -766,15 +773,15 @@ fn optimize_file_inner(
     let concrete = resolve_format(sniffed, options.output_format);
     let mut dim_reader = image::ImageReader::new(Cursor::new(&original)).with_guessed_format()?;
     dim_reader.limits(decode_limits());
-    let dimensions = dim_reader.into_dimensions();
-    let (width, height) = if sniffed == ImageFormat::Avif {
-        dimensions.unwrap_or((0, 0))
-    } else {
-        match dimensions {
-            Ok(dims) => dims,
-            Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
-            Err(err) => return Err(Error::Image(err)),
+    let (width, height) = match dim_reader.into_decoder() {
+        Ok(mut decoder) => {
+            let (raw_w, raw_h) = decoder.dimensions();
+            let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            oriented_dimensions(raw_w, raw_h, orientation)
         }
+        Err(_) if sniffed == ImageFormat::Avif => (0, 0),
+        Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
+        Err(err) => return Err(Error::Image(err)),
     };
     check_pixel_budget(width, height)?;
 
@@ -826,11 +833,15 @@ fn optimize_file_inner(
     };
 
     progress(1.0);
-    let action = match plan {
-        WritePlan::WriteOptimized => produced.action,
-        WritePlan::KeepExisting => OutcomeAction::NotSmallerUntouched,
-        WritePlan::CopyOriginal if identical => OutcomeAction::Copied,
-        WritePlan::CopyOriginal => OutcomeAction::NotSmallerCopied,
+    let action = if identical && same_path {
+        OutcomeAction::Untouched
+    } else {
+        match plan {
+            WritePlan::WriteOptimized => produced.action,
+            WritePlan::KeepExisting => OutcomeAction::NotSmallerUntouched,
+            WritePlan::CopyOriginal if identical => OutcomeAction::Copied,
+            WritePlan::CopyOriginal => OutcomeAction::NotSmallerCopied,
+        }
     };
     let kept_original = action.kept_original();
     Ok(OptimizeOutcome {
@@ -871,6 +882,13 @@ fn produce_bytes(
     progress: &dyn Fn(f32),
 ) -> Result<Produced, Error> {
     let converting = sniffed != concrete;
+    if sniffed == ImageFormat::Avif
+        && (converting || options.resize_mode() != crate::ResizeMode::KeepOriginal)
+    {
+        // AVIF input is not decoded in this build (that needs libdav1d), so
+        // dimensions cannot be inspected for resizing or conversion.
+        return Err(Error::AvifDecodeUnsupported);
+    }
     let resize_target = planned_resize(width, height, options);
     let resizing = resize_target.is_some();
 
@@ -985,11 +1003,16 @@ fn produce_bytes(
     let (src_w, src_h) = (image.width(), image.height());
     // Orientation may swap the axes, so plan the resize on the rotated size.
     let target = planned_resize(src_w, src_h, options);
+    let actual_resizing = target.is_some();
     let (dst_w, dst_h) = target.unwrap_or((src_w, src_h));
     validate_output_size(dst_w, dst_h)?;
+    if concrete == ImageFormat::Webp && (dst_w > WEBP_MAX_DIMENSION || dst_h > WEBP_MAX_DIMENSION) {
+        return Err(Error::OutputTooLarge);
+    }
     check_cancel(cancel)?;
 
-    let high_bit_depth = concrete == ImageFormat::Png && image.color().bytes_per_pixel() > 4;
+    let high_bit_depth = concrete == ImageFormat::Png
+        && image.color().bytes_per_pixel() > image.color().channel_count();
     let pixels = if high_bit_depth {
         Pixels::Rgba16U16(image.into_rgba16().into_raw())
     } else {
@@ -1007,7 +1030,7 @@ fn produce_bytes(
     progress(0.8);
     let action = if converting {
         OutcomeAction::Converted
-    } else if resizing {
+    } else if actual_resizing {
         OutcomeAction::Resized
     } else {
         OutcomeAction::Optimized
@@ -1018,9 +1041,19 @@ fn produce_bytes(
         height: dst_h,
         // A same-format quality re-encode is optional, so a larger result can
         // still fall back to the original. A resize or format change cannot.
-        transformed: converting || resizing,
+        transformed: converting || actual_resizing,
         action,
     })
+}
+
+fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    }
 }
 
 /// The size to resize to, or `None` when no resize applies. With
@@ -1259,6 +1292,9 @@ fn encode_jpeg_rgb(
 }
 
 fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec<u8>, Error> {
+    if width == 0 || height == 0 || width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION {
+        return Err(Error::OutputTooLarge);
+    }
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
@@ -1267,36 +1303,82 @@ fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec
         return Err(Error::InvalidWebpBuffer);
     }
     let encoder = webp::Encoder::from_rgba(rgba, width, height);
-    let memory = encoder.encode(quality.clamp(1.0, 100.0));
+    let memory = encoder
+        .encode_simple(false, quality.clamp(1.0, 100.0))
+        .map_err(|err| Error::Message(format!("WebP encode failed: {err:?}")))?;
     Ok(memory.to_vec())
 }
 
-/// Add an ICCP chunk to a WebP file, converting a simple (`VP8 ` / `VP8L`)
+/// Add or replace an ICCP chunk in a WebP file, converting a simple (`VP8 ` / `VP8L`)
 /// file to the extended `VP8X` layout when needed. Returns `None` when the
 /// container is not one this function understands.
 pub fn embed_webp_icc(webp: &[u8], icc: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     if webp.len() < 20 || &webp[0..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
         return None;
     }
-    let body = &webp[12..];
-    let chunk = |name: &[u8; 4], data: &[u8]| {
+    let riff_size = u32::from_le_bytes([webp[4], webp[5], webp[6], webp[7]]) as usize;
+    let container_end = 8usize.checked_add(riff_size)?;
+    if riff_size < 12 || container_end > webp.len() {
+        return None;
+    }
+    let body = &webp[12..container_end];
+    let chunk = |name: &[u8; 4], data: &[u8]| -> Option<Vec<u8>> {
+        let len = u32::try_from(data.len()).ok()?;
         let mut out = Vec::with_capacity(data.len() + 9);
         out.extend_from_slice(name);
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(data);
         if data.len() % 2 == 1 {
             out.push(0);
         }
-        out
+        Some(out)
     };
     let mut payload = Vec::new();
     match &body[0..4] {
         b"VP8X" => {
-            let mut vp8x = body.to_vec();
-            vp8x[8] |= 0x20; // ICC flag
-            payload.extend_from_slice(&vp8x[..18]);
-            payload.extend(chunk(b"ICCP", icc));
-            payload.extend_from_slice(&vp8x[18..]);
+            if body.len() < 18 {
+                return None;
+            }
+            let vp8x_size = u32::from_le_bytes([body[4], body[5], body[6], body[7]]) as usize;
+            let vp8x_end = 8usize.checked_add(vp8x_size)?;
+            if vp8x_size < 10 || vp8x_end > body.len() {
+                return None;
+            }
+            let mut vp8x_data = body[8..vp8x_end].to_vec();
+            vp8x_data[0] |= 0x20; // ICC flag
+            payload.extend(chunk(b"VP8X", &vp8x_data)?);
+            payload.extend(chunk(b"ICCP", icc)?);
+            // Copy remaining chunks while replacing any pre-existing ICCP chunk.
+            let mut pos = if vp8x_size % 2 == 1 && vp8x_end < body.len() {
+                vp8x_end + 1
+            } else {
+                vp8x_end
+            };
+            while pos < body.len() {
+                let header_end = pos.checked_add(8)?;
+                if header_end > body.len() {
+                    return None;
+                }
+                let fourcc: [u8; 4] = body[pos..pos + 4].try_into().ok()?;
+                let chunk_size = u32::from_le_bytes([
+                    body[pos + 4],
+                    body[pos + 5],
+                    body[pos + 6],
+                    body[pos + 7],
+                ]) as usize;
+                let data_end = header_end.checked_add(chunk_size)?;
+                if data_end > body.len() {
+                    return None;
+                }
+                pos = if chunk_size % 2 == 1 && data_end < body.len() {
+                    data_end + 1
+                } else {
+                    data_end
+                };
+                if &fourcc != b"ICCP" {
+                    payload.extend(chunk(&fourcc, &body[header_end..data_end])?);
+                }
+            }
         }
         kind @ (b"VP8 " | b"VP8L") => {
             let alpha = kind == b"VP8L" && body.len() > 12 && body[12] & 0x10 != 0;
@@ -1304,17 +1386,21 @@ pub fn embed_webp_icc(webp: &[u8], icc: &[u8], width: u32, height: u32) -> Optio
             header[0] = 0x20 | if alpha { 0x10 } else { 0 };
             let w = width.checked_sub(1)?;
             let h = height.checked_sub(1)?;
+            if w >= (1 << 24) || h >= (1 << 24) {
+                return None;
+            }
             header[4..7].copy_from_slice(&w.to_le_bytes()[..3]);
             header[7..10].copy_from_slice(&h.to_le_bytes()[..3]);
-            payload.extend(chunk(b"VP8X", &header));
-            payload.extend(chunk(b"ICCP", icc));
+            payload.extend(chunk(b"VP8X", &header)?);
+            payload.extend(chunk(b"ICCP", icc)?);
             payload.extend_from_slice(body);
         }
         _ => return None,
     }
+    let new_riff_size = u32::try_from(payload.len().checked_add(4)?).ok()?;
     let mut out = Vec::with_capacity(payload.len() + 12);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((payload.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(&new_riff_size.to_le_bytes());
     out.extend_from_slice(b"WEBP");
     out.extend(payload);
     Some(out)
@@ -1347,9 +1433,22 @@ fn flatten_on_white(rgba: &[u8]) -> Vec<u8> {
     rgb
 }
 
+/// Extract a non-default EXIF orientation (2..=8) from a WebP `EXIF` chunk,
+/// accepting either the RFC 9649 raw TIFF payload or an `Exif\0\0`-prefixed one.
+fn extract_webp_exif_orientation(data: &[u8]) -> Option<u8> {
+    Orientation::from_exif_chunk(data)
+        .or_else(|| {
+            data.strip_prefix(b"Exif\0\0")
+                .and_then(Orientation::from_exif_chunk)
+        })
+        .map(Orientation::to_exif)
+        .filter(|&o| o > 1)
+}
+
 /// Losslessly strip `EXIF` and `XMP ` RIFF chunks from a WebP container while
-/// preserving `VP8 `, `VP8L`, `ALPH`, `ICCP`, `ANIM`, and `ANMF` chunks, clearing
-/// the EXIF (`0x08`) and XMP (`0x04`) flag bits on `VP8X` if present, and updating
+/// preserving `VP8 `, `VP8L`, `ALPH`, `ICCP`, `ANIM`, `ANMF`, and any
+/// non-default EXIF orientation (`0x0112` > 1, replaced with a minimal TIFF
+/// `EXIF` chunk), updating `VP8X` EXIF (`0x08`) / XMP (`0x04`) flag bits and
 /// the top-level RIFF payload size.
 pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
@@ -1364,6 +1463,11 @@ pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut payload = Vec::with_capacity(riff_size.saturating_sub(4));
     let mut changed = false;
     let mut has_image_chunk = false;
+    let mut vp8x_pos: Option<usize> = None;
+    let mut vp8x_orig_flags = 0u8;
+    let mut orientation: Option<u8> = None;
+    let mut exif_count = 0usize;
+    let mut first_exif: Option<&[u8]> = None;
     let mut pos = 12usize;
 
     let push_riff_chunk = |dst: &mut Vec<u8>, fourcc: &[u8; 4], data: &[u8]| {
@@ -1402,22 +1506,27 @@ pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         };
 
         match &fourcc {
-            b"EXIF" | b"XMP " => {
+            b"XMP " => {
                 changed = true;
+            }
+            b"EXIF" => {
+                exif_count += 1;
+                if first_exif.is_none() {
+                    first_exif = Some(data);
+                }
+                if orientation.is_none() {
+                    orientation = extract_webp_exif_orientation(data);
+                }
             }
             b"VP8X" => {
                 if data.len() < 10 {
                     return Err(Error::CorruptWebp);
                 }
-                let cleaned_flags = data[0] & !(0x08 | 0x04);
-                if cleaned_flags != data[0] {
-                    let mut vp8x = data.to_vec();
-                    vp8x[0] = cleaned_flags;
-                    changed = true;
-                    push_riff_chunk(&mut payload, &fourcc, &vp8x);
-                } else {
-                    push_riff_chunk(&mut payload, &fourcc, data);
+                if vp8x_pos.is_none() {
+                    vp8x_pos = Some(payload.len());
+                    vp8x_orig_flags = data[0];
                 }
+                push_riff_chunk(&mut payload, &fourcc, data);
             }
             other => {
                 if matches!(other, b"VP8 " | b"VP8L" | b"ANMF") {
@@ -1431,6 +1540,31 @@ pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     if !has_image_chunk {
         return Err(Error::CorruptWebp);
     }
+
+    let minimal_exif = orientation
+        .filter(|_| vp8x_pos.is_some())
+        .map(minimal_exif_tiff);
+    if let Some(ref exif_bytes) = minimal_exif {
+        if exif_count != 1 || first_exif != Some(exif_bytes.as_slice()) {
+            changed = true;
+        }
+        push_riff_chunk(&mut payload, b"EXIF", exif_bytes);
+    } else if exif_count > 0 {
+        changed = true;
+    }
+
+    if let Some(vp8x_offset) = vp8x_pos {
+        let desired_flags = if minimal_exif.is_some() {
+            (vp8x_orig_flags & !0x04) | 0x08
+        } else {
+            vp8x_orig_flags & !(0x08 | 0x04)
+        };
+        if desired_flags != vp8x_orig_flags {
+            payload[vp8x_offset + 8] = desired_flags;
+            changed = true;
+        }
+    }
+
     if !changed {
         return Ok(bytes.to_vec());
     }
@@ -1558,9 +1692,9 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
     }
 }
 
-/// An APP1 segment holding a one-entry EXIF IFD: Orientation.
-fn minimal_exif_segment(orientation: u8) -> Vec<u8> {
-    let mut tiff = Vec::new();
+/// A minimal big-endian TIFF IFD containing only one entry: Orientation.
+fn minimal_exif_tiff(orientation: u8) -> Vec<u8> {
+    let mut tiff = Vec::with_capacity(26);
     tiff.extend_from_slice(b"MM\0\x2A");
     tiff.extend_from_slice(&8u32.to_be_bytes()); // IFD0 offset
     tiff.extend_from_slice(&1u16.to_be_bytes()); // one entry
@@ -1570,8 +1704,13 @@ fn minimal_exif_segment(orientation: u8) -> Vec<u8> {
     tiff.extend_from_slice(&u16::from(orientation).to_be_bytes());
     tiff.extend_from_slice(&[0, 0]); // value padding
     tiff.extend_from_slice(&0u32.to_be_bytes()); // no next IFD
+    tiff
+}
+
+/// An APP1 segment holding a one-entry EXIF IFD: Orientation.
+fn minimal_exif_segment(orientation: u8) -> Vec<u8> {
     let mut data = b"Exif\0\0".to_vec();
-    data.extend(tiff);
+    data.extend(minimal_exif_tiff(orientation));
     let mut segment = vec![0xFF, 0xE1];
     segment.extend_from_slice(&((data.len() + 2) as u16).to_be_bytes());
     segment.extend(data);
@@ -1586,8 +1725,15 @@ pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<
     oxipng_opts.force = true;
     oxipng_opts.strip = match options.strip {
         StripMode::None => oxipng::StripChunks::None,
-        StripMode::Safe => oxipng::StripChunks::Safe,
-        // "All" still keeps chunks that control color rendering, pixel aspect/DPI,
+        // "Safe" strips private/text/EXIF/time metadata while keeping all color,
+        // DPI, animation, and non-sensitive rendering hint chunks (`bKGD`/`sBIT`/`hIST`/`sPLT`).
+        StripMode::Safe => oxipng::StripChunks::Keep(oxipng::indexset! {
+            *b"iCCP", *b"sRGB", *b"cICP", *b"gAMA", *b"cHRM",
+            *b"acTL", *b"fcTL", *b"fdAT", *b"pHYs",
+            *b"bKGD", *b"sBIT", *b"hIST", *b"sPLT",
+        }),
+        // "All" is a strict subset of "Safe": it strips rendering hint chunks too,
+        // while still keeping chunks that control color rendering, pixel aspect/DPI,
         // and APNG animation frames (`acTL`/`fcTL`/`fdAT`), so wide-gamut PNGs do not
         // shift and animated PNGs are never flattened into static single-frame PNGs.
         StripMode::All => oxipng::StripChunks::Keep(oxipng::indexset! {
@@ -1642,14 +1788,17 @@ fn resize_pixels(
     Ok(wrap(dst_image.into_vec()))
 }
 
-fn paths_equal(a: &Path, b: &Path) -> bool {
+/// True when `a` and `b` refer to the same filesystem path, accounting for
+/// symlinks, relative segments, non-existent leaf targets, and case-insensitive
+/// filesystems (macOS / Windows).
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return case_normalized(ca) == case_normalized(cb);
     }
+    path_key(a) == path_key(b)
 }
 
 /// Write `bytes` to `dest` by creating a sibling temp file and renaming it.
