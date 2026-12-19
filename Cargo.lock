@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "ghostie"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "ghostie-core",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "ghostie-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "fast_image_resize",

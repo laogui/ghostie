@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### 修复
 
 - 批量覆盖前列出原图路径，逐项确认文件身份。重新压缩时若上次输出被外部修改，将停止该项。重试时也会保护列表中的其他原图。
@@ -14,6 +16,7 @@
 
 - 显式选择 JPEG 或 WebP 输出时，即使源文件已是该格式，也会按对应画质重新编码。「保持原格式」仍走原来的无损清理或原样复制。未要求清理元数据时，同格式重编码属于可选优化，结果不比原图小时会按「结果变大时保留原图」回退。AVIF 原图暂不能解码，显式选择 AVIF 且不缩放时仍原样复制。
 - 「清除全部元数据」不再删除色彩信息：PNG 保留 iCCP、sRGB、cICP、gAMA、cHRM，JPEG 保留 ICC，重新编码为 PNG、JPEG 或 WebP 时也保留 ICC。导出为 AVIF 时暂不保留 ICC（当前编码器不能写入色彩配置）。iPhone 和 Mac 的 Display P3 图片不会因为清除元数据而发灰。
+
 ### 变更
 
 - 桌面界面改为 Native Shell，不再使用 GPUI。macOS 最低版本为 14.0，Windows 最低版本为 10 1809。配置文件路径不变。
@@ -42,5 +45,6 @@
 - 简体中文 / English 界面，浅色 / 深色主题。
 - 提供 macOS（Apple 芯片、Intel）和 Windows x64 安装包。
 
-[Unreleased]: https://github.com/laogui/ghostie/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/laogui/ghostie/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/laogui/ghostie/releases/tag/v0.2.0
 [0.1.0]: https://github.com/laogui/ghostie/releases/tag/v0.1.0
