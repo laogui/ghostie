@@ -10,9 +10,11 @@ pub struct UiStrings {
     pub no_supported_images: &'static str,
     pub already_in_list: &'static str,
     pub permission_denied_import: &'static str,
+    pub partial_permission_denied_import: &'static str,
     pub clipboard_empty: &'static str,
     pub clipboard_image_too_large: &'static str,
     pub select_output_dir_first: &'static str,
+    pub invalid_dimension_reverted: &'static str,
     pub settings_writer_closed: &'static str,
     pub stopping_banner: &'static str,
     pub worker_interrupted: &'static str,
@@ -67,7 +69,6 @@ pub struct UiStrings {
     pub mode_balanced_desc: &'static str,
     pub mode_smallest_desc: &'static str,
     pub mode_web_desc: &'static str,
-    pub mode_custom_desc: &'static str,
     pub mode_customized_badge: &'static str,
     pub mode_reset_tooltip: &'static str,
     pub save_summary_prefix: &'static str,
@@ -87,6 +88,7 @@ pub struct UiStrings {
     pub save_into_title: &'static str,
     pub save_into_help: &'static str,
     pub saves_new_file: &'static str,
+    pub saves_custom_may_overwrite: &'static str,
     pub overwrites_original: &'static str,
     pub overwrites_same_format: &'static str,
     pub overwrite_confirm_title: &'static str,
@@ -151,9 +153,11 @@ const ZH_CN: UiStrings = UiStrings {
     no_supported_images: "没有找到支持的图片",
     already_in_list: "这些图片已在列表中",
     permission_denied_import: "没有权限读取所选文件或文件夹",
+    partial_permission_denied_import: "部分文件或文件夹没有读取权限，已跳过不可读路径",
     clipboard_empty: "剪贴板中未找到图片或有效文件路径",
     clipboard_image_too_large: "未能读取剪贴板图片（可能超出 48 MB 限制）",
     select_output_dir_first: "请先选择输出目录",
+    invalid_dimension_reverted: "尺寸输入无效，已恢复为之前的有效值",
     settings_writer_closed: "设置保存任务已关闭",
     stopping_banner: "正在停止… 当前处理中的图片完成后将立即中止",
     worker_interrupted: "任务意外中断，请重试",
@@ -169,7 +173,7 @@ const ZH_CN: UiStrings = UiStrings {
     presets_title: "预设",
     threads_desc: "自动时使用全部核心",
     replace_existing_desc: "关闭时跳过同名文件",
-    shrink_only_desc: "比目标尺寸小的图片保持原样",
+    shrink_only_desc: "单边缩放保留小图原尺寸，精确尺寸需要放大时会报错",
     keep_bigger_desc: "压缩后没有变小就不替换",
     mtime_desc: "输出文件沿用原文件的修改时间",
     alpha_desc: "改写完全透明处的隐藏颜色，外观不变",
@@ -208,7 +212,6 @@ const ZH_CN: UiStrings = UiStrings {
     mode_balanced_desc: "兼顾速度与压缩率 · PNG 无损优化，适合日常使用",
     mode_smallest_desc: "6 级 + Zopfli 深度压缩并移除元数据 · 体积更小，耗时较长",
     mode_web_desc: "转为 WebP、宽度上限 1920px 并移除元数据 · 适合网页发布",
-    mode_custom_desc: "自定义压缩预设",
     mode_customized_badge: "已修改",
     mode_reset_tooltip: "重置为预设默认参数",
     save_summary_prefix: "输出至",
@@ -228,6 +231,7 @@ const ZH_CN: UiStrings = UiStrings {
     save_into_title: "保存到",
     save_into_help: "设置输出文件的保存目录。若选择「原文件所在目录」且未启用子文件夹、文件名后缀或格式转换，输出文件将直接覆盖原文件。",
     saves_new_file: "另存为新文件，保留原图",
+    saves_custom_may_overwrite: "另存至所选目录；若与原目录相同将覆盖原图",
     overwrites_original: "将直接覆盖原文件",
     overwrites_same_format: "同格式原文件将被覆盖",
     overwrite_confirm_title: "覆盖原图？",
@@ -268,7 +272,7 @@ const ZH_CN: UiStrings = UiStrings {
     mtime_title: "保留修改时间",
     mtime_help: "将输出文件的最后修改时间（mtime）保持与原文件一致，便于在文件管理器或图库中按原始时间排序。",
     keep_bigger_title: "结果未变小时保留原图",
-    keep_bigger_help: "对不缩放、不转换格式的优化生效，包括显式选择同格式后的重新编码。若结果未能小于原文件，覆盖模式下保持原文件不动，另存模式下原样复制（建议开启）。",
+    keep_bigger_help: "对不缩放、不转换格式的优化生效，包括显式选择同格式后的重新编码。若结果未能小于原文件，覆盖模式下保持原文件不动，另存模式下原样复制。若需移除元数据，将优先完成清理，即使文件变大。",
     threads_title: "并行线程",
     threads_help: "设置批处理与 PNG 多线程压缩使用的 CPU 工作线程数。「自动」将调用全部逻辑核心以获得最快速度；若希望后台处理时降低系统占用，可调低线程数。",
     status_copied: "该格式不重新编码，已原样复制",
@@ -281,7 +285,7 @@ const ZH_CN: UiStrings = UiStrings {
     quality_small: "体积更小",
     quality_sharp: "画质更高",
     shrink_only_title: "仅缩小不放大",
-    shrink_only_help: "启用尺寸调整时，若原图尺寸已小于目标尺寸则保持原始分辨率，避免小图被插值放大导致模糊。",
+    shrink_only_help: "仅填写宽或高时，小图保留原尺寸。同时填写宽高时，若任一边需要放大，该图片将处理失败。",
     replace_existing_title: "覆盖已有的输出文件",
     replace_existing_help: "输出路径下若已存在其他同名文件，开启后将直接覆盖；关闭时自动跳过并提示冲突，防止误覆盖已有文件。",
 };
@@ -292,9 +296,11 @@ const EN: UiStrings = UiStrings {
     no_supported_images: "No supported images found",
     already_in_list: "These images are already in the list",
     permission_denied_import: "Permission denied while reading the selected files or folders",
+    partial_permission_denied_import: "Some files or folders could not be read due to permissions and were skipped",
     clipboard_empty: "No image or valid file path found in clipboard",
     clipboard_image_too_large: "Could not read clipboard image (it may exceed the 48 MB limit)",
     select_output_dir_first: "Choose an output folder first",
+    invalid_dimension_reverted: "Invalid dimension input; restored previous valid value",
     settings_writer_closed: "Settings writer closed",
     stopping_banner: "Stopping… Waiting for in-progress images to finish",
     worker_interrupted: "Task interrupted. Please retry.",
@@ -310,7 +316,7 @@ const EN: UiStrings = UiStrings {
     presets_title: "Presets",
     threads_desc: "Auto uses all cores",
     replace_existing_desc: "When off, files with the same name are skipped",
-    shrink_only_desc: "Images smaller than the target stay as they are",
+    shrink_only_desc: "Keep smaller images at their size. Exact dimensions that require enlargement will fail.",
     keep_bigger_desc: "Results that are not smaller are discarded",
     mtime_desc: "Output files keep the source modified date",
     alpha_desc: "Rewrites hidden color under full transparency",
@@ -349,7 +355,6 @@ const EN: UiStrings = UiStrings {
     mode_balanced_desc: "Balanced speed & compression · Lossless PNG for everyday use",
     mode_smallest_desc: "Level 6 + Zopfli & metadata stripping · Maximum savings, slower",
     mode_web_desc: "WebP output, max 1920px width & stripped metadata · Web-ready",
-    mode_custom_desc: "Custom optimization preset",
     mode_customized_badge: "Modified",
     mode_reset_tooltip: "Reset preset to defaults",
     save_summary_prefix: "Output to",
@@ -369,6 +374,7 @@ const EN: UiStrings = UiStrings {
     save_into_title: "Save to",
     save_into_help: "Choose where processed files are written. Selecting \"Source Folder\" without a subfolder, filename suffix, or format conversion will overwrite original files in place.",
     saves_new_file: "Saves a new file, keeps originals",
+    saves_custom_may_overwrite: "Saves to selected folder; replaces originals if same as source folder",
     overwrites_original: "Overwrites original files",
     overwrites_same_format: "Overwrites same-format originals",
     overwrite_confirm_title: "Replace originals?",
@@ -409,7 +415,7 @@ const EN: UiStrings = UiStrings {
     mtime_title: "Keep modification time",
     mtime_help: "Preserves the source file's last-modified timestamp (mtime) on the output file so chronological sorting remains unchanged.",
     keep_bigger_title: "Keep original if not smaller",
-    keep_bigger_help: "Applies when optimizing without resizing or changing format, including a same-format re-encode. If the result is not smaller, in-place files are left untouched and saved copies retain the original bytes (recommended).",
+    keep_bigger_help: "Applies when optimizing without resizing or changing format, including a same-format re-encode. If the result is not smaller, in-place files are left untouched and saved copies retain the original bytes. Requested metadata removal takes priority even if the file grows.",
     threads_title: "Worker threads",
     threads_help: "Number of CPU worker threads used for batch processing and parallel PNG optimization. \"Auto\" uses all logical cores for maximum speed; pick a lower count to reduce background CPU usage.",
     status_copied: "Not re-encoded · Copied as-is",
@@ -422,7 +428,7 @@ const EN: UiStrings = UiStrings {
     quality_small: "Smaller file",
     quality_sharp: "Higher quality",
     shrink_only_title: "Downscale only",
-    shrink_only_help: "When resizing, images smaller than the target dimensions retain their original resolution instead of being upscaled and blurred.",
+    shrink_only_help: "With one dimension set, smaller images keep their size. With both set, processing fails for any image that needs enlargement on either axis.",
     replace_existing_title: "Replace existing output files",
     replace_existing_help: "Overwrite an existing file at the destination path (other than the source itself). When off, conflicting files are skipped with a warning to prevent accidental data loss.",
 };
@@ -439,6 +445,105 @@ pub fn save_settings_failed(locale: Locale, err: &impl std::fmt::Display) -> Str
         Locale::ZhCn => format!("设置保存失败: {err}"),
         Locale::En => format!("Could not save settings: {err}"),
     }
+}
+
+pub fn config_load_failed(locale: Locale, err: &str) -> String {
+    if err == ghostie_core::FUTURE_CONFIG {
+        return match locale {
+            Locale::ZhCn => "配置来自更高版本的 Ghostie，本次设置更改不会保存。".into(),
+            Locale::En => {
+                "A newer version of Ghostie created these settings. Changes will not be saved."
+                    .into()
+            }
+        };
+    }
+    match locale {
+        Locale::ZhCn => format!("原有配置文件无法读取（{err}），已暂停自动保存以保护原配置"),
+        Locale::En => {
+            format!("Could not read existing configuration ({err}); auto-save is paused to protect the original file")
+        }
+    }
+}
+
+pub fn duplicate_preset_name(locale: Locale, name: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("预设名称「{name}」已存在，请换一个名称"),
+        Locale::En => format!("A preset named \"{name}\" already exists; choose a different name"),
+    }
+}
+
+/// Accurate summary of the active options when a built-in preset has been modified
+/// (or for a custom preset), matching the actual output format and lossy/lossless mode.
+pub fn active_options_desc(locale: Locale, options: &OptimizeOptions) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match options.output_format {
+        OutputFormat::Original => {
+            let zopfli = if options.zopfli { " + Zopfli" } else { "" };
+            parts.push(match locale {
+                Locale::ZhCn => format!(
+                    "保持原格式 · PNG {} 级{zopfli}无损优化",
+                    options.compression_level
+                ),
+                Locale::En => format!(
+                    "Keep original format · Lossless PNG level {}{zopfli}",
+                    options.compression_level
+                ),
+            });
+        }
+        OutputFormat::Png => {
+            let zopfli = if options.zopfli { " + Zopfli" } else { "" };
+            parts.push(match locale {
+                Locale::ZhCn => format!(
+                    "转为 PNG · {} 级{zopfli}无损优化",
+                    options.compression_level
+                ),
+                Locale::En => format!(
+                    "Convert to PNG · Lossless level {}{zopfli}",
+                    options.compression_level
+                ),
+            });
+        }
+        OutputFormat::Jpeg => {
+            parts.push(match locale {
+                Locale::ZhCn => format!("导出为 JPEG · 画质 {}（有损）", options.jpeg_quality),
+                Locale::En => format!("JPEG output · Quality {} (lossy)", options.jpeg_quality),
+            });
+        }
+        OutputFormat::Webp => {
+            parts.push(match locale {
+                Locale::ZhCn => format!("导出为 WebP · 画质 {}（有损）", options.webp_quality),
+                Locale::En => format!("WebP output · Quality {} (lossy)", options.webp_quality),
+            });
+        }
+        OutputFormat::Avif => {
+            parts.push(match locale {
+                Locale::ZhCn => format!("导出为 AVIF · 画质 {}（有损）", options.avif_quality),
+                Locale::En => format!("AVIF output · Quality {} (lossy)", options.avif_quality),
+            });
+        }
+    }
+    match (options.resize_width, options.resize_height) {
+        (0, 0) => {}
+        (w, 0) => parts.push(match locale {
+            Locale::ZhCn => format!("宽上限 {w}px"),
+            Locale::En => format!("max width {w}px"),
+        }),
+        (0, h) => parts.push(match locale {
+            Locale::ZhCn => format!("高上限 {h}px"),
+            Locale::En => format!("max height {h}px"),
+        }),
+        (w, h) => parts.push(match locale {
+            Locale::ZhCn => format!("尺寸 {w}×{h}px"),
+            Locale::En => format!("{w}×{h}px"),
+        }),
+    }
+    if options.strip != ghostie_core::StripMode::None {
+        parts.push(match locale {
+            Locale::ZhCn => "移除元数据".into(),
+            Locale::En => "strip metadata".into(),
+        });
+    }
+    parts.join(" · ")
 }
 
 pub fn delete_preset_confirm_title(locale: Locale, name: &str) -> String {
@@ -558,12 +663,16 @@ pub fn save_summary_line(locale: Locale, options: &OptimizeOptions) -> (String, 
             (text, overwrites)
         }
         SaveMode::Custom => {
-            let dir = options.custom_directory.trim();
-            let dir_short = std::path::Path::new(dir)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if dir.is_empty() { "…" } else { dir });
+            let dir = options.custom_directory.as_str();
+            let dir_short = if dir.trim().is_empty() {
+                "…"
+            } else {
+                std::path::Path::new(dir)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(dir)
+            };
             let sub_part = subfolder.map(|s| format!("/{s}")).unwrap_or_default();
             let suffix_part = if has_suffix {
                 match locale {

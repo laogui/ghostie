@@ -34,19 +34,13 @@ jobs:
         id: release
         shell: bash
         run: |
-          if version="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)"; then
-            label='最新版本已发布'
-          else
-            version="$(python3 -c "import tomllib; print('v' + tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")"
-            label='首个版本即将发布'
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "label=$label" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          python3 scripts/prepare-website.py --resolve-github-output "$GITHUB_OUTPUT" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
 
       - name: Prepare website
-        run: python3 scripts/prepare-website.py dist/website '${{ steps.release.outputs.version }}' '${{ steps.release.outputs.label }}'
+        run: python3 scripts/prepare-website.py dist/website '${{ steps.release.outputs.version }}' '${{ steps.release.outputs.label }}' --assets '${{ steps.release.outputs.assets }}'
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v4

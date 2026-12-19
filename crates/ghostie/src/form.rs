@@ -428,7 +428,19 @@ pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
                         ui.flush_pending_overwrite();
                     }
                 })
-                .on_blur(move || ui.composing.set(false))
+                .on_blur(move || {
+                    ui.composing.set(false);
+                    if matches!(field, Field::Width | Field::Height) && valid.get_untracked() {
+                        ui.state.update(|m| {
+                            let o = m.options();
+                            match field {
+                                Field::Width => m.dim_snapshot.0 = o.resize_width,
+                                Field::Height => m.dim_snapshot.1 = o.resize_height,
+                                _ => {}
+                            }
+                        });
+                    }
+                })
                 .disabled(move || ui.locked())
                 .min_h_7()
                 .px_2()
@@ -451,9 +463,28 @@ pub fn input(ui: Ui, id: &'static str, field: Field) -> impl IntoElement {
                     if matches!(field, Field::Width | Field::Height) {
                         let Some(number) = dimension(text) else {
                             valid.set(false);
+                            ui.state.update(|m| {
+                                let (snap_w, snap_h) = m.dim_snapshot;
+                                match field {
+                                    Field::Width => {
+                                        m.invalid_width = true;
+                                        m.config.active_mut().options.resize_width = snap_w;
+                                    }
+                                    Field::Height => {
+                                        m.invalid_height = true;
+                                        m.config.active_mut().options.resize_height = snap_h;
+                                    }
+                                    _ => {}
+                                }
+                            });
                             return;
                         };
                         valid.set(true);
+                        ui.state.update(|m| match field {
+                            Field::Width => m.invalid_width = false,
+                            Field::Height => m.invalid_height = false,
+                            _ => {}
+                        });
                         ui.edit(
                             move |o| match field {
                                 Field::Width => o.resize_width = number,

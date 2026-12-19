@@ -25,6 +25,9 @@ fn unset_quality() -> u8 {
 fn default_avif_threads() -> usize {
     2
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 pub const DEFAULT_JPEG_QUALITY: u8 = 92;
 pub const DEFAULT_WEBP_QUALITY: u8 = 82;
@@ -258,6 +261,9 @@ pub struct OptimizeOptions {
     /// Threads per AVIF encode. Set by the batch runner, not saved.
     #[serde(skip, default = "default_avif_threads")]
     pub avif_threads: usize,
+    /// Unknown option fields from newer config versions, preserved across saves.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for OptimizeOptions {
@@ -286,6 +292,7 @@ impl Default for OptimizeOptions {
             replace_existing: false,
             threads: ThreadSetting::Auto,
             avif_threads: default_avif_threads(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -395,6 +402,7 @@ impl OptimizeOptions {
             replace_existing: false,
             threads: ThreadSetting::Auto,
             avif_threads: default_avif_threads(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -425,6 +433,7 @@ impl OptimizeOptions {
             replace_existing: false,
             threads: ThreadSetting::Auto,
             avif_threads: default_avif_threads(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -452,7 +461,14 @@ pub struct Preset {
     pub name: String,
     /// The built-in 默认 preset can be edited but not renamed or deleted.
     pub builtin: bool,
+    /// True once the user explicitly renames a preset, preventing legacy
+    /// shipped-name localization from overriding their chosen name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_name: bool,
     pub options: OptimizeOptions,
+    /// Unknown preset fields from newer config versions, preserved across saves.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Preset {
@@ -461,7 +477,9 @@ impl Preset {
             id: DEFAULT_PRESET_ID.into(),
             name: "均衡".into(),
             builtin: true,
+            custom_name: false,
             options: OptimizeOptions::default(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -470,7 +488,9 @@ impl Preset {
             id: "web".into(),
             name: "网页优化".into(),
             builtin: false,
+            custom_name: false,
             options: OptimizeOptions::web(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -479,7 +499,9 @@ impl Preset {
             id: "extreme".into(),
             name: "极限压缩".into(),
             builtin: false,
+            custom_name: false,
             options: OptimizeOptions::extreme(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -495,6 +517,9 @@ impl Preset {
 
     /// Display name localized for shipped presets unless renamed by the user.
     pub fn display_name(&self, locale: Locale) -> &str {
+        if self.custom_name {
+            return &self.name;
+        }
         if self.id == DEFAULT_PRESET_ID
             && matches!(self.name.as_str(), "默认" | "Default" | "均衡" | "Balanced")
         {

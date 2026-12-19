@@ -276,6 +276,249 @@ class TestReleaseLocalSh(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"stderr={res.stderr!r}")
         self.assertEqual(res.stdout.strip(), expected_version)
 
+    def test_build_workflow_gates_release_and_website_on_push_event(self):
+        workflow = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+            workflow,
+        )
+        self.assertIn(
+            "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
+            workflow,
+        )
+
+    def test_ensure_remote_tag_preserves_local_annotated_tag_and_rejects_mismatched_local_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, work, git_env = init_git_repo_with_remote(Path(tmp))
+            subprocess.run(
+                ["git", "tag", "-a", "v0.1.1", "-m", "Annotated release"],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            res = run_release_local_fn("ensure_remote_tag v0.1.1", cwd=work, env=git_env)
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout!r} stderr={res.stderr!r}")
+            tag_type = subprocess.check_output(
+                ["git", "cat-file", "-t", "v0.1.1"], cwd=work, env=git_env, text=True
+            ).strip()
+            self.assertEqual(tag_type, "tag", "local annotated tag must not be flattened")
+
+            # Advance HEAD so a pre-existing local tag points to a different commit.
+            (work / "README.txt").write_text("next\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "commit", "-am", "next"],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            subprocess.run(
+                ["git", "tag", "-a", "v0.1.2", "HEAD~1", "-m", "Old commit tag"],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            conflict = run_release_local_fn("ensure_remote_tag v0.1.2", cwd=work, env=git_env)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("Local tag v0.1.2 already points to", conflict.stderr)
+
+    def test_prepare_website_filters_download_links_for_available_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) macOS-only manifest (no Windows links anywhere in HTML or JS)
+            mac_out = Path(tmp) / "mac-only"
+            res = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    str(mac_out),
+                    "v0.2.0",
+                    "最新版本已发布",
+                    "--assets",
+                    "Ghostie-macos-arm64.dmg,Ghostie-macos-x64.dmg",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            mac_html = (mac_out / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Ghostie-macos-arm64.dmg", mac_html)
+            self.assertIn("Ghostie-macos-x64.dmg", mac_html)
+            self.assertNotIn("Ghostie-windows-x64-setup.exe", mac_html)
+            self.assertNotIn("Ghostie-windows-x64-portable.zip", mac_html)
+
+            # 2) Single-arch arm64 only
+            arm_out = Path(tmp) / "arm-only"
+            res2 = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    str(arm_out),
+                    "v0.2.0",
+                    "最新版本已发布",
+                    "--assets",
+                    "Ghostie-macos-arm64.dmg",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            arm_html = (arm_out / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Ghostie-macos-arm64.dmg", arm_html)
+            self.assertNotIn("Ghostie-macos-x64.dmg", arm_html)
+            self.assertNotIn("Ghostie-windows-x64-setup.exe", arm_html)
+
+            # 3) All four assets present
+            all_out = Path(tmp) / "all-four"
+            res3 = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    str(all_out),
+                    "v0.2.0",
+                    "最新版本已发布",
+                    "--assets",
+                    "Ghostie-macos-arm64.dmg,Ghostie-macos-x64.dmg,Ghostie-windows-x64-setup.exe,Ghostie-windows-x64-portable.zip",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            all_html = (all_out / "index.html").read_text(encoding="utf-8")
+            for name in (
+                "Ghostie-macos-arm64.dmg",
+                "Ghostie-macos-x64.dmg",
+                "Ghostie-windows-x64-setup.exe",
+                "Ghostie-windows-x64-portable.zip",
+            ):
+                self.assertIn(name, all_html)
+
+    def test_deploy_website_skip_release_uses_latest_published_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "bin"
+            fake_bin.mkdir()
+            make_executable(
+                fake_bin / "gh",
+                '#!/bin/sh\n'
+                'printf "HTTP/2 200\\r\\n\\r\\n"\n'
+                'printf \'{"tag_name":"v0.1.0","assets":[{"name":"Ghostie-macos-arm64.dmg"},{"name":"Ghostie-macos-x64.dmg"}]}\'\n',
+            )
+            site_root = Path(tmp) / "repo"
+            shutil.copytree(REPO_ROOT / "scripts", site_root / "scripts")
+            shutil.copytree(REPO_ROOT / "website", site_root / "website")
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            res = run_release_local_fn(
+                f'ROOT="{site_root}"; SKIP_RELEASE=1; SKIP_WEBSITE=1; deploy_website v0.1.1',
+                cwd=site_root,
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout!r} stderr={res.stderr!r}")
+            rendered = (site_root / "dist" / "website" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("v0.1.0", rendered)
+            self.assertIn("最新版本已发布", rendered)
+            self.assertNotIn("v0.1.1", rendered)
+            self.assertNotIn("首个版本即将发布", rendered)
+            self.assertNotIn("Ghostie-windows-x64-setup.exe", rendered)
+
+    def test_skip_release_404_deploy_hides_staged_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(REPO_ROOT / "website", root / "website")
+            shutil.copytree(REPO_ROOT / "scripts", root / "scripts")
+            staged = root / "dist" / "release-v0.1.1"
+            staged.mkdir(parents=True)
+            (staged / "Ghostie-macos-arm64.dmg").touch()
+            make_executable(root / "gh", "#!/bin/sh\necho 'HTTP/2 404' >&2\nexit 1\n")
+            make_executable(root / "wrangler", "#!/bin/sh\ntouch deployed\n")
+            result = run_release_local_fn(
+                'ROOT="$PWD"; DRY_RUN=0; SKIP_RELEASE=1; SKIP_WEBSITE=0; deploy_website v0.1.1',
+                cwd=root, env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "deployed").exists())
+            rendered = (root / "dist/website/index.html").read_text(encoding="utf-8")
+            self.assertIn("首个版本即将发布", rendered)
+            self.assertNotIn("Ghostie-macos-arm64.dmg", rendered)
+            self.assertNotIn("data-asset=", rendered)
+
+    def test_resolve_latest_release_distinguishes_404_from_api_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) API 200 success
+            bin_ok = Path(tmp) / "bin_ok"
+            bin_ok.mkdir()
+            make_executable(
+                bin_ok / "gh",
+                '#!/bin/sh\n'
+                'printf "HTTP/2 200\\r\\n\\r\\n"\n'
+                'printf \'{"tag_name":"v0.2.0","assets":[{"name":"Ghostie-macos-arm64.dmg"}]}\'\n',
+            )
+            out_ok = Path(tmp) / "out_ok"
+            r_ok = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    "--resolve-github-output",
+                    str(out_ok),
+                    "--repo",
+                    "local/sim",
+                ],
+                env={**os.environ, "PATH": f"{bin_ok}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertIn("version=v0.2.0", out_ok.read_text(encoding="utf-8"))
+            self.assertIn("label=最新版本已发布", out_ok.read_text(encoding="utf-8"))
+            self.assertIn("assets=Ghostie-macos-arm64.dmg", out_ok.read_text(encoding="utf-8"))
+
+            # 2) Explicit HTTP 404 (no stable release yet)
+            bin_404 = Path(tmp) / "bin_404"
+            bin_404.mkdir()
+            make_executable(
+                bin_404 / "gh",
+                '#!/bin/sh\n'
+                'printf "HTTP/2 404\\r\\n\\r\\n{\\"message\\":\\"Not Found\\",\\"status\\":\\"404\\"}" >&2\n'
+                'exit 1\n',
+            )
+            out_404 = Path(tmp) / "out_404"
+            r_404 = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    "--resolve-github-output",
+                    str(out_404),
+                    "--repo",
+                    "local/sim",
+                ],
+                env={**os.environ, "PATH": f"{bin_404}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_404.returncode, 0, r_404.stderr)
+            self.assertIn("label=首个版本即将发布", out_404.read_text(encoding="utf-8"))
+
+            # 3) Non-404 API/network/auth failure must abort (exit != 0)
+            bin_err = Path(tmp) / "bin_err"
+            bin_err.mkdir()
+            make_executable(bin_err / "gh", "#!/bin/sh\necho 'network timeout' >&2\nexit 1\n")
+            out_err = Path(tmp) / "out_err"
+            r_err = subprocess.run(
+                [
+                    "/usr/bin/python3",
+                    str(PREPARE_WEBSITE),
+                    "--resolve-github-output",
+                    str(out_err),
+                    "--repo",
+                    "local/sim",
+                ],
+                env={**os.environ, "PATH": f"{bin_err}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_err.returncode, 0)
+            self.assertFalse(out_err.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,7 +63,10 @@ pub fn root(ui: Ui) -> impl IntoElement {
 }
 
 fn notice(ui: Ui) -> impl IntoElement {
-    let banner = computed(move || ui.state.with(|m| (m.message.clone(), m.error)));
+    let banner = computed(move || {
+        let locale = ui.locale.get();
+        ui.state.with(|m| m.notice_text(locale))
+    });
     dynamic(move || {
         let (message, is_error) = banner.get();
         if message.is_empty() {
@@ -89,7 +92,7 @@ fn main_window(ui: Ui) -> impl IntoElement {
         ui.state
             .with(|m| !m.running && (!m.all_finished() || m.rows.is_empty()))
     });
-    let has_message = computed(move || ui.state.with(|m| !m.message.is_empty()));
+    let has_message = computed(move || ui.state.with(Model::has_notice));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -320,11 +323,22 @@ fn mode_selector(ui: Ui) -> impl IntoElement {
                 .justify_between()
                 .gap(px(8.0))
                 .child(
-                    text(move || match active_id.get().as_str() {
-                        "default" => strings(ui).mode_balanced_desc,
-                        "extreme" => strings(ui).mode_smallest_desc,
-                        "web" => strings(ui).mode_web_desc,
-                        _ => strings(ui).mode_custom_desc,
+                    text(move || {
+                        let locale = ui.locale.get();
+                        if modified.get() {
+                            return ui
+                                .state
+                                .with(|m| i18n::active_options_desc(locale, m.options()));
+                        }
+                        let s = i18n::tr(locale);
+                        match active_id.get().as_str() {
+                            "default" => s.mode_balanced_desc.into(),
+                            "extreme" => s.mode_smallest_desc.into(),
+                            "web" => s.mode_web_desc.into(),
+                            _ => ui
+                                .state
+                                .with(|m| i18n::active_options_desc(locale, m.options())),
+                        }
                     })
                     .text_size(px(12.0))
                     .text_color(move || rgb(palette().muted))
@@ -415,7 +429,7 @@ fn quick_save(ui: Ui) -> impl IntoElement {
 }
 
 fn file_list(ui: Ui) -> impl IntoElement {
-    let counts = computed(move || ui.state.with(|m| (m.processed_count(), m.rows.len())));
+    let counts = computed(move || ui.state.with(|m| (m.processed_count(), m.batch_total())));
     let header_title = computed(move || {
         let locale = ui.locale.get();
         let running = ui.running.get();
@@ -795,7 +809,7 @@ fn footer(ui: Ui) -> impl IntoElement {
         let locale = ui.locale.get();
         SharedString::from(ui.state.with(|m| {
             if m.running {
-                i18n::stop_with_progress(locale, m.processed_count(), m.rows.len())
+                i18n::stop_with_progress(locale, m.processed_count(), m.batch_total())
             } else if m.all_finished() {
                 i18n::reveal_label(locale).into()
             } else {
@@ -953,6 +967,7 @@ fn reset_active(ui: Ui) {
     ui.state.update(|m| {
         m.pending_overwrite = false;
         m.reset(&id);
+        m.snapshot_dimensions();
         m.clear_missing_output_dir_notice_if_resolved();
         m.widget_epoch += 1;
     });
@@ -1228,11 +1243,11 @@ fn rename_input(ui: Ui) -> impl IntoElement {
         .text_color(move || theme().card_foreground)
         .on_change(move |v: &str| ui.rename_draft.set(v.to_owned()))
         .on_composition_change(move |e: &Composition| ui.composing.set(e.composing))
-        .on_submit(move |_: &str| ui.commit_rename())
+        .on_submit(move |_: &str| ui.commit_rename(true))
         .on_blur(move || {
             ui.composing.set(false);
             if ui.state.with_untracked(|m| m.editing_preset == id) {
-                ui.commit_rename();
+                ui.commit_rename(false);
             }
         })
 }
@@ -1491,7 +1506,15 @@ fn resize_section(ui: Ui) -> impl IntoElement {
 
 fn output_section(ui: Ui) -> impl IntoElement {
     let custom = computed(move || ui.state.with(|m| m.options().save_mode == SaveMode::Custom));
-    let risk = computed(move || ui.state.with(|m| crate::model::overwrite_risk(m.options())));
+    let risk = computed(move || {
+        ui.state.with(|m| {
+            crate::model::overwrite_risk_for_rows(
+                m.options(),
+                &m.rows,
+                ui.output_folder.get().as_deref(),
+            )
+        })
+    });
     view()
         .test_id("save-card")
         .gap_2()
@@ -1502,6 +1525,7 @@ fn output_section(ui: Ui) -> impl IntoElement {
                     match risk.get() {
                         OverwriteRisk::All => s.overwrites_original,
                         OverwriteRisk::SameFormat => s.overwrites_same_format,
+                        OverwriteRisk::CustomMayOverwrite => s.saves_custom_may_overwrite,
                         OverwriteRisk::None => s.saves_new_file,
                     }
                 })

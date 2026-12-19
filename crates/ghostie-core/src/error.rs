@@ -11,6 +11,10 @@ pub enum Error {
     Png(#[from] oxipng::PngError),
     UnsupportedFormat,
     MissingOutputDir,
+    /// Subfolder is enabled with an invalid directory name (e.g. `.` or `..`).
+    InvalidSubfolder,
+    /// Destination resolved to the source file without explicit overwrite confirmation.
+    UnconfirmedOverwrite,
     /// The target exists and is not this image's own source.
     TargetExists(std::path::PathBuf),
     /// Output filename collides with another item in the same batch.
@@ -27,6 +31,18 @@ pub enum Error {
     TooLarge,
     /// Target output dimensions exceed the encode/resize budget.
     OutputTooLarge,
+    /// Target output dimensions exceed a format-specific edge limit (e.g. WebP 16,383 px).
+    FormatOutputTooLarge {
+        format: ImageFormat,
+        max_edge: u32,
+    },
+    /// Exact width×height resize would enlarge at least one side while `shrink_only` is enabled.
+    ResizeShrinkOnlyConflict {
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    },
     /// The JPEG container structure is malformed or truncated.
     CorruptJpeg,
     /// The RIFF WebP container structure is malformed or truncated.
@@ -40,6 +56,8 @@ pub enum Error {
     /// In-place source file changed on disk while optimization was running.
     SourceModified,
     Config(String),
+    /// Existing config file could not be read; saving is blocked to protect original bytes.
+    ConfigReadOnly(String),
     Message(String),
 }
 
@@ -67,6 +85,18 @@ impl Error {
                 .into(),
             Self::MissingOutputDir => locale
                 .pick("请先指定输出文件夹", "Please choose an output folder first")
+                .into(),
+            Self::InvalidSubfolder => locale
+                .pick(
+                    "子文件夹名称无效（不能为 .、.. 或仅包含点号和空白），请修改后再试",
+                    "Invalid subfolder name (cannot be '.', '..', or only dots and spaces); please change it and try again",
+                )
+                .into(),
+            Self::UnconfirmedOverwrite => locale
+                .pick(
+                    "输出路径解析为原图本身，因未确认覆盖原图已中止写入",
+                    "Output path resolved to the source file itself; write aborted without overwrite confirmation",
+                )
                 .into(),
             Self::TargetExists(path) => {
                 let name = path
@@ -129,6 +159,35 @@ impl Error {
                     "Target dimensions exceed processing limits (max 32,768 px per edge, 100M pixels total)",
                 )
                 .into(),
+            Self::FormatOutputTooLarge { format, max_edge } => {
+                let label = format.label();
+                let limit = if *max_edge >= 1000 {
+                    format!("{},{:03}", max_edge / 1000, max_edge % 1000)
+                } else {
+                    max_edge.to_string()
+                };
+                match locale {
+                    Locale::ZhCn => format!(
+                        "目标尺寸超出 {label} 格式限制（单边最大 {limit} px）"
+                    ),
+                    Locale::En => format!(
+                        "Target dimensions exceed {label} format limit (max {limit} px per edge)"
+                    ),
+                }
+            }
+            Self::ResizeShrinkOnlyConflict {
+                src_w,
+                src_h,
+                dst_w,
+                dst_h,
+            } => match locale {
+                Locale::ZhCn => format!(
+                    "目标精确尺寸 {dst_w}×{dst_h} 会放大原图（{src_w}×{src_h}），与「仅缩小不放大」冲突。请调整目标尺寸，或在「高级」中关闭「仅缩小不放大」"
+                ),
+                Locale::En => format!(
+                    "Exact target size {dst_w}×{dst_h} would enlarge the source ({src_w}×{src_h}) while \"Downscale only\" is enabled. Adjust the dimensions or disable \"Downscale only\" in Advanced"
+                ),
+            },
             Self::CorruptJpeg => locale
                 .pick("JPEG 文件结构损坏", "The JPEG file structure is corrupted")
                 .into(),
@@ -152,6 +211,10 @@ impl Error {
             Self::Config(err) => match locale {
                 Locale::ZhCn => format!("保存配置失败（{err}）"),
                 Locale::En => format!("Failed to save configuration ({err})"),
+            },
+            Self::ConfigReadOnly(err) => match locale {
+                Locale::ZhCn => format!("原有配置文件无法读取（{err}），已暂停自动保存以保护原配置"),
+                Locale::En => format!("Could not read existing configuration ({err}); auto-save is paused to protect the original file"),
             },
             Self::Message(msg) => msg.clone(),
         }

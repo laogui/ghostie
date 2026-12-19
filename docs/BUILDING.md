@@ -20,16 +20,25 @@ macOS 安装包要求 **macOS 14** 或更新版本。Windows 安装版要求 Win
 ## 发布新版本
 
 1. 修改根目录 `Cargo.toml` 中的 `[workspace.package].version`，同时修改 `crates/ghostie/nsh.json` 里的 `version`。
-2. 提交改动，然后推送同版本号的标签：
+2. 同步更新 `Cargo.lock` 中的工作区版本号，并检查锁定构建不会因锁文件过期失败：
+
+   ```bash
+   cargo update --workspace --offline
+   git diff Cargo.lock
+   cargo tree --offline --locked >/dev/null
+   ```
+
+   确认 `Cargo.lock` 仅变更了 `ghostie` 与 `ghostie-core` 两个工作区包的版本号。
+3. 将 `Cargo.toml`、`crates/ghostie/nsh.json` 和 `Cargo.lock` 一并提交，然后推送同版本号的标签：
 
    ```bash
    git tag v0.1.0
    git push origin v0.1.0
    ```
 
-3. 标签必须和 workspace 版本号一致。三个平台都构建成功后，工作流会自动创建 GitHub Release，并上传四个安装包和 `SHA256SUMS.txt`。
+4. 标签必须和 workspace 版本号一致。三个桌面发行目标（Apple 芯片 Mac、Intel Mac、Windows x64）都构建成功后，工作流会自动创建 GitHub Release，并上传四个安装包和 `SHA256SUMS.txt`（Linux 与 Rust 1.92 MSRV 为独立检查任务，不阻塞桌面发行）。
 
-`v0.2.0-beta.1` 这类带 `-` 的标签会标记为预发布。重新运行同一个标签的构建会覆盖对应附件。手动运行只生成 Artifacts，不会创建 Release。
+`v0.2.0-beta.1` 这类带 `-` 的标签会标记为预发布。重新运行同一个标签的构建会覆盖对应附件。手动运行（`workflow_dispatch`，即便选择了版本标签）只生成 Artifacts，不会创建 Release 或触发官网部署。
 
 > [!NOTE]
 > 桌面端 CI 不需要配置任何 Secrets。macOS 包只做 ad-hoc 签名，没有经过 Apple 公证；Windows 包没有代码签名。官网自动部署需要的 Cloudflare 凭据见下文。
@@ -69,9 +78,9 @@ npx wrangler login
 # 本地试跑（只打包和生成 dist/website，不推送 Tag / Release / Cloudflare）
 bash scripts/release-local.sh --dry-run
 
-# 正式发布当前版本到 GitHub Release 并更新 Cloudflare Pages
+# 正式发布当前版本到 GitHub Release 并更新 Cloudflare Pages（仅包含实际生成的安装包按钮）
 bash scripts/release-local.sh
-# 若已在 Windows 上生成安装包并放入 dist/，可附带上传：
+# 若已在 Windows 上生成安装包并放入 dist/，可附带上传并同步展示 Windows 下载按钮：
 # bash scripts/release-local.sh --with-windows
 ```
 

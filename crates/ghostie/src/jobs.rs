@@ -1,14 +1,11 @@
 //! Background event bridge. No UI types cross the worker boundary.
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
 };
 
-use ghostie_core::{
-    run_batch, BatchItem, ImageFormat, JobEvent, OptimizeOptions, MAX_EDGE, MAX_PIXELS,
-};
+use ghostie_core::{run_batch, BatchItem, ImageFormat, JobEvent, OptimizeOptions};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 pub const MAX_CLIPBOARD_BYTES: u64 = 48 * 1024 * 1024;
@@ -196,22 +193,12 @@ pub fn save_clipboard(
     if bytes.len() as u64 > MAX_CLIPBOARD_BYTES {
         return Err("Clipboard image exceeds 48 MB".into());
     }
-    let mut reader = image::ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_EDGE);
-    limits.max_image_height = Some(MAX_EDGE);
-    limits.max_alloc = Some(MAX_PIXELS * 8);
-    reader.limits(limits);
-
-    let dynamic = reader.decode().map_err(|e| e.to_string())?;
-    if u64::from(dynamic.width()) * u64::from(dynamic.height()) > MAX_PIXELS {
-        return Err("Clipboard image dimensions exceed safety limit".into());
-    }
-    let decoded = dynamic.to_rgba8();
-    let png = ghostie_core::encode_png_rgba(decoded.width(), decoded.height(), decoded.as_raw())
-        .map_err(|e| e.to_string())?;
+    let png = ghostie_core::decode_clipboard_to_png(&bytes).map_err(|e| match e {
+        ghostie_core::Error::TooLarge => {
+            format!("Clipboard image exceeds safety limit ({e})")
+        }
+        other => other.to_string(),
+    })?;
     let dir = ghostie_core::paste_directory(options);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(ghostie_core::paste_file_name(millis, serial));
@@ -360,7 +347,7 @@ mod tests {
     fn save_clipboard_enforces_dimension_limits() {
         use base64::Engine as _;
         // Minimal 54-byte uncompressed 32-bpp BMP header claiming width = MAX_EDGE + 1 (32769 x 1)
-        let width = MAX_EDGE + 1;
+        let width = ghostie_core::MAX_EDGE + 1;
         let height = 1u32;
         let mut bmp = Vec::with_capacity(58);
         bmp.extend_from_slice(b"BM");

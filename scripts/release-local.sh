@@ -184,7 +184,7 @@ write_release_notes() {
 
 ensure_remote_tag() {
   local tag="$1"
-  local head_sha ls_out remote_sha
+  local head_sha ls_out remote_sha local_sha
   head_sha="$(git rev-parse HEAD)"
   ls_out="$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")"
   remote_sha="$(awk -v peeled="refs/tags/$tag^{}" -v raw="refs/tags/$tag" '
@@ -197,8 +197,17 @@ ensure_remote_tag() {
     die "Remote tag $tag already points to $remote_sha (HEAD is $head_sha); bump version or delete remote tag first"
   fi
 
+  if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+    local_sha="$(git rev-parse "refs/tags/$tag^{commit}")"
+    if [[ "$local_sha" != "$head_sha" ]]; then
+      die "Local tag $tag already points to $local_sha (HEAD is $head_sha); delete or move the local tag first"
+    fi
+  fi
+
   if [[ -z "$remote_sha" ]]; then
-    git tag -f "$tag" "$head_sha" >/dev/null
+    if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+      git tag "$tag" "$head_sha" >/dev/null
+    fi
     echo "==> Pushing tag $tag ($head_sha)"
     git push origin "refs/tags/$tag"
   else
@@ -235,23 +244,105 @@ publish_github_release() {
   gh release upload "$tag" "$release_dir"/Ghostie-* "$release_dir/SHA256SUMS.txt" --clobber
 }
 
+collect_staged_assets() {
+  local dir="$1"
+  if [[ ! -d "$dir" ]]; then
+    return
+  fi
+  local names=()
+  local file
+  shopt -s nullglob
+  for file in "$dir"/Ghostie-*; do
+    [[ -f "$file" ]] && names+=("$(basename "$file")")
+  done
+  shopt -u nullglob
+  local IFS=','
+  echo "${names[*]}"
+}
+
+github_repo_slug() {
+  if [[ -n "${GH_REPO:-}" ]]; then
+    echo "$GH_REPO"
+    return
+  fi
+  local remote_url
+  remote_url="$(git remote get-url origin 2>/dev/null || true)"
+  if [[ "$remote_url" =~ github\.com[:/]([^/]+/[^/.]+)(\.git)?$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "laogui/ghostie"
+  fi
+}
+
 deploy_website() {
   local tag="$1"
+  local release_dir="${2:-$ROOT/dist/release-$tag}"
   if [[ "$tag" == *-* ]]; then
     echo "==> Prerelease $tag: skipping production website update"
     return
   fi
 
+  local display_tag="$tag"
   local label="最新版本已发布"
+  local assets_csv=""
+
   if [[ "$DRY_RUN" -eq 1 || "$SKIP_RELEASE" -eq 1 ]]; then
-    if ! gh release view "$tag" >/dev/null 2>&1; then
+    local repo latest_out rc=0
+    repo="$(github_repo_slug)"
+    latest_out="$(gh api -i "repos/$repo/releases/latest" 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      local parsed
+      parsed="$(python3 -c '
+import json, sys
+raw = sys.stdin.read()
+_, _, body = raw.partition("\r\n\r\n")
+if not body:
+    _, _, body = raw.partition("\n\n")
+data = json.loads(body.strip() or raw.strip())
+tag = data.get("tag_name", "")
+assets = [a["name"] for a in data.get("assets", []) if isinstance(a, dict) and str(a.get("name", "")).startswith("Ghostie-")]
+print(tag)
+print(",".join(assets))
+' <<<"$latest_out" 2>/dev/null || true)"
+      local latest_tag latest_assets
+      latest_tag="$(sed -n '1p' <<<"$parsed")"
+      latest_assets="$(sed -n '2p' <<<"$parsed")"
+      if [[ -n "$latest_tag" ]]; then
+        display_tag="$latest_tag"
+        label="最新版本已发布"
+        assets_csv="$latest_assets"
+      fi
+    elif grep -Eq 'HTTP/[0-9.]+ 404|\(HTTP 404\)|"status": *"404"' <<<"$latest_out"; then
+      display_tag="$tag"
       label="首个版本即将发布"
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        assets_csv="$(collect_staged_assets "$release_dir")"
+      fi
+    elif [[ "$DRY_RUN" -eq 0 && "$SKIP_WEBSITE" -eq 0 ]]; then
+      die "Failed to query latest GitHub release for $repo; refusing to deploy website ($latest_out)"
+    else
+      # Local offline preview: fall back to staged release directory if present,
+      # or try legacy `gh release view` if available.
+      local latest_tag=""
+      latest_tag="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+      if [[ -n "$latest_tag" ]]; then
+        display_tag="$latest_tag"
+        label="最新版本已发布"
+      else
+        label="首个版本即将发布"
+      fi
+      if [[ ! -d "$release_dir" && -d "$ROOT/dist/demo" ]]; then
+        release_dir="$ROOT/dist/demo"
+      fi
+      assets_csv="$(collect_staged_assets "$release_dir")"
     fi
+  else
+    assets_csv="$(collect_staged_assets "$release_dir")"
   fi
 
-  echo "==> Preparing website ($tag: $label)"
+  echo "==> Preparing website ($display_tag: $label)"
   rm -rf "$ROOT/dist/website"
-  python3 "$ROOT/scripts/prepare-website.py" "$ROOT/dist/website" "$tag" "$label"
+  python3 "$ROOT/scripts/prepare-website.py" "$ROOT/dist/website" "$display_tag" "$label" --assets "$assets_csv"
 
   if [[ "$DRY_RUN" -eq 1 || "$SKIP_WEBSITE" -eq 1 ]]; then
     echo "==> Skipping Cloudflare Pages deploy (output ready at dist/website)"
@@ -280,7 +371,7 @@ main() {
   run_checks
   build_and_package "$release_dir"
   publish_github_release "$tag" "$release_dir"
-  deploy_website "$tag"
+  deploy_website "$tag" "$release_dir"
   echo "==> Done! Artifacts staged in dist/release-$tag"
 }
 

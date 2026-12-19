@@ -2,8 +2,8 @@
 use crate::{
     i18n, jobs,
     model::{
-        restore_safe_suffix, unique_millis, would_overwrite, Model, NoticeKind, Row, Section,
-        Status,
+        restore_safe_suffix, unique_millis, would_overwrite, Model, Notice, NoticeKind,
+        RenameOutcome, Row, Section, Status,
     },
 };
 use ghostie_core::{AppConfig, JobEvent, Locale, OptimizeOptions, ScanFilter, ThemePreference};
@@ -28,6 +28,7 @@ pub struct Ui {
     owner: Stored<Owner>,
     pub state: Signal<Model>,
     pub row_ids: Signal<Vec<u64>>,
+    pub output_folder: Signal<Option<PathBuf>>,
     rows: Stored<HashMap<u64, (Owner, Signal<Row>)>>,
     pub locale: Memo<Locale>,
     pub running: Memo<bool>,
@@ -90,6 +91,7 @@ impl Ui {
             owner: stored(Owner::current()),
             state,
             row_ids,
+            output_folder: signal(None),
             rows,
             locale,
             running,
@@ -124,8 +126,7 @@ impl Ui {
                         m.clear_notice_if(NoticeKind::SaveSettingsFailed);
                     }
                     Err(error) => {
-                        let msg = i18n::save_settings_failed(m.locale(), &error);
-                        m.notice_with_kind(msg, true, NoticeKind::SaveSettingsFailed);
+                        m.set_notice(Notice::SaveSettingsFailed(error));
                     }
                 });
             }
@@ -142,13 +143,41 @@ impl Ui {
         let language = computed(move || state.with(|m| m.config.language));
         effect(move || ghostie_core::set_current_locale(language.get().resolve()));
 
+        let folder = computed(move || {
+            state.with(|m| {
+                let opts = m.options();
+                (opts.save_mode == ghostie_core::SaveMode::Custom
+                    && !opts.custom_directory.is_empty())
+                .then(|| PathBuf::from(&opts.custom_directory))
+            })
+        });
+        effect(move || {
+            let requested = folder.get();
+            ui.output_folder.set(None);
+            if let Some(path) = requested {
+                ui.spawn(async move {
+                    let target = path.clone();
+                    let resolved = blocking(move || std::fs::canonicalize(target).ok()).await;
+                    if folder.get_untracked().as_ref() == Some(&path) {
+                        ui.output_folder.set(resolved.ok().flatten());
+                    }
+                });
+            }
+        });
+
         let exit_path = ui.path;
         let exit_scan = ui.scan_cancel;
         cleanup(move || {
             exit_scan.with(|c| c.store(true, Ordering::Relaxed));
             state.with_untracked(|m| {
                 m.cancel.store(true, Ordering::Relaxed);
-                if m.revision != m.saved_revision && !m.dialog && !m.pending_overwrite {
+                if m.revision != m.saved_revision
+                    && !m.dialog
+                    && !m.pending_overwrite
+                    && m.config.load_error.is_none()
+                    && !m.invalid_width
+                    && !m.invalid_height
+                {
                     if let Some(path) = exit_path.with(|p| p.clone()) {
                         let _lock = save_guard.0.lock().unwrap_or_else(|e| e.into_inner());
                         if ghostie_core::save_config_to(&m.config, &path).is_ok() {
@@ -198,21 +227,24 @@ impl Ui {
             if debounce {
                 timer(Duration::from_millis(400)).await;
             }
-            if self
-                .state
-                .with_untracked(|m| m.revision != revision || m.dialog || m.pending_overwrite)
-            {
+            if self.state.with_untracked(|m| {
+                m.revision != revision
+                    || m.dialog
+                    || m.pending_overwrite
+                    || m.config.load_error.is_some()
+                    || m.invalid_width
+                    || m.invalid_height
+            }) {
                 return;
             }
             if let Some(path) = self.path.with(|p| p.clone()) {
                 let config = self.state.with_untracked(|m| m.config.clone());
                 if self
                     .saves
-                    .with(|tx| tx.send((revision, config, path)))
-                    .is_err()
+                    .with(|tx| tx.send((revision, config, path)).is_err())
                 {
-                    let msg = i18n::tr(self.locale.get_untracked()).settings_writer_closed;
-                    self.fail(msg.into());
+                    self.state
+                        .update(|m| m.set_notice(Notice::SettingsWriterClosed));
                 }
             }
         });
@@ -228,7 +260,7 @@ impl Ui {
             m.dialog = true;
         });
         self.spawn(async move {
-            let accepted = self.confirm().await;
+            let accepted = self.confirm("").await;
             self.state.update(|m| {
                 m.dialog = false;
                 if !accepted {
@@ -297,11 +329,11 @@ impl Ui {
         }
     }
 
-    async fn confirm(self) -> bool {
+    async fn confirm(self, paths: &str) -> bool {
         let s = i18n::tr(self.locale.get_untracked());
         match alert_dialog()
             .title(s.overwrite_confirm_title)
-            .description(s.overwrite_confirm_body)
+            .description(format!("{}{paths}", s.overwrite_confirm_body))
             .cancel("cancel", s.cancel)
             .destructive("replace", s.overwrite_confirm_accept)
             .close_on_escape(true)
@@ -317,9 +349,14 @@ impl Ui {
     }
 
     pub fn settings(self, open: bool) {
-        self.commit_rename();
+        self.commit_rename(false);
         self.composing.set(false);
         self.state.update(|m| {
+            if open {
+                m.snapshot_dimensions();
+            } else {
+                m.revert_invalid_dimensions();
+            }
             m.settings = open;
             m.menu_open = false;
             m.section = Section::Compression;
@@ -347,14 +384,16 @@ impl Ui {
         if self.locked_now() {
             return;
         }
-        self.commit_rename();
+        self.commit_rename(false);
         self.state.update(|m| {
             if m.config.presets.iter().any(|p| p.id == id) {
                 if m.pending_overwrite && would_overwrite(m.options()) {
                     restore_safe_suffix(&mut m.config.active_mut().options);
                 }
+                m.revert_invalid_dimensions();
                 m.pending_overwrite = false;
                 m.config.active_preset_id = id;
+                m.snapshot_dimensions();
                 m.editing_preset = None;
                 m.widget_epoch += 1;
                 m.clear_missing_output_dir_notice_if_resolved();
@@ -368,11 +407,12 @@ impl Ui {
         if self.locked_now() {
             return;
         }
-        self.commit_rename();
+        self.commit_rename(false);
         self.state.update(|m| {
             if m.pending_overwrite && would_overwrite(m.options()) {
                 restore_safe_suffix(&mut m.config.active_mut().options);
             }
+            m.revert_invalid_dimensions();
             m.pending_overwrite = false;
             let id = m.add_preset();
             m.editing_preset = Some(id);
@@ -391,7 +431,7 @@ impl Ui {
         if self.locked_now() {
             return;
         }
-        self.commit_rename();
+        self.commit_rename(false);
         let Some((id, name)) = self.state.with_untracked(|m| {
             let p = m.config.active();
             (!p.builtin).then(|| (p.id.clone(), p.display_name(m.locale()).to_owned()))
@@ -424,6 +464,7 @@ impl Ui {
                 if accepted {
                     m.pending_overwrite = false;
                     m.delete_preset(&id);
+                    m.snapshot_dimensions();
                     m.clear_missing_output_dir_notice_if_resolved();
                     m.widget_epoch += 1;
                     flush = true;
@@ -442,7 +483,7 @@ impl Ui {
     }
 
     pub fn begin_rename(self, id: String) {
-        self.commit_rename();
+        self.commit_rename(false);
         let name = self.state.with_untracked(|m| {
             m.config
                 .presets
@@ -456,20 +497,29 @@ impl Ui {
         }
     }
 
-    pub fn commit_rename(self) {
+    pub fn commit_rename(self, keep_open_on_duplicate: bool) {
         let Some(id) = self.state.with_untracked(|m| m.editing_preset.clone()) else {
             return;
         };
         let name = self.rename_draft.get_untracked();
-        self.state.update(|m| {
-            m.rename(&id, &name);
-            m.editing_preset = None;
+        let mut renamed = false;
+        self.state.update(|m| match m.rename(&id, &name) {
+            RenameOutcome::Renamed => {
+                m.editing_preset = None;
+                renamed = true;
+            }
+            RenameOutcome::Duplicate if keep_open_on_duplicate => {}
+            RenameOutcome::Duplicate | RenameOutcome::Empty | RenameOutcome::NotFound => {
+                m.editing_preset = None;
+            }
         });
-        self.persist(false);
+        if renamed {
+            self.persist(false);
+        }
     }
 
     pub fn section(self, section: Section) {
-        self.commit_rename();
+        self.commit_rename(false);
         self.state.update(|m| {
             m.menu_open = false;
             m.section = section;
@@ -547,7 +597,7 @@ impl Ui {
         if self.state.with_untracked(|m| m.dialog || m.settings) {
             return;
         }
-        let filter = ScanFilter::from_options(&self.state.with_untracked(|m| m.options().clone()));
+        let options = self.state.with_untracked(|m| m.options().clone());
         let scan_cancel = self.scan_cancel.get();
         self.state.update(|m| {
             m.importing += 1;
@@ -556,21 +606,23 @@ impl Ui {
         let task = self.spawn(async move {
             let scan_token = scan_cancel.clone();
             let found = blocking(move || {
-                ghostie_core::collect_image_files_report(&paths, &filter, Some(&scan_token))
+                let filter = ScanFilter::from_options(&options);
+                let report =
+                    ghostie_core::collect_image_files_report(&paths, &filter, Some(&scan_token));
+                (Model::import_keys(report.files), report.permission_denied)
             })
             .await;
             if scan_cancel.load(Ordering::Relaxed) {
                 return;
             }
             match found {
-                Ok(report) => {
-                    let empty = report.files.is_empty();
-                    let permission_denied = report.permission_denied;
+                Ok((files, permission_denied)) => {
+                    let empty = files.is_empty();
                     let mut fresh = Vec::new();
                     let mut created_rows = Vec::new();
                     let mut all_ids = Vec::new();
                     self.state.update(|m| {
-                        fresh = m.accept(report.files);
+                        fresh = m.accept_keyed(files);
                         for &(id, _) in &fresh {
                             if let Some(row) = m.row(id) {
                                 created_rows.push(row.clone());
@@ -589,21 +641,23 @@ impl Ui {
                             });
                         }
                         self.row_ids.set(all_ids);
+                        if permission_denied {
+                            self.state
+                                .update(|m| m.set_notice(Notice::PartialPermissionDenied));
+                        }
                     } else if empty && permission_denied {
-                        let msg = i18n::tr(self.locale.get_untracked()).permission_denied_import;
-                        self.fail(msg.into());
+                        self.state
+                            .update(|m| m.set_notice(Notice::PermissionDeniedImport));
+                    } else if permission_denied {
+                        self.state
+                            .update(|m| m.set_notice(Notice::PartialPermissionDenied));
                     } else {
                         self.state.update(|m| {
-                            let s = i18n::tr(m.locale());
-                            m.notice(
-                                if empty {
-                                    s.no_supported_images
-                                } else {
-                                    s.already_in_list
-                                }
-                                .into(),
-                                false,
-                            );
+                            m.set_notice(if empty {
+                                Notice::NoSupportedImages
+                            } else {
+                                Notice::AlreadyInList
+                            });
                         });
                     }
 
@@ -799,13 +853,20 @@ impl Ui {
         {
             return;
         }
-        self.spawn(async move {
+        let paste_cancel = self.scan_cancel.get();
+        let task = self.spawn(async move {
             let files = clipboard_files().await;
+            if paste_cancel.load(Ordering::Relaxed) {
+                return;
+            }
             if !files.is_empty() {
                 self.import_urls(files);
                 return;
             }
             if let Some(image) = clipboard_image().await {
+                if paste_cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 let opts = self.state.with_untracked(|m| m.options().clone());
                 let mut serial = 0;
                 self.state.update(|m| serial = m.next_paste_serial());
@@ -815,59 +876,90 @@ impl Ui {
                 .await
                 {
                     Ok(Ok(path)) => {
+                        if paste_cancel.load(Ordering::Relaxed) {
+                            self.spawn(async move {
+                                let _ = blocking(move || {
+                                    let _ = std::fs::remove_file(path);
+                                })
+                                .await;
+                            });
+                            return;
+                        }
                         self.finish_clipboard_paste(path);
                         return;
                     }
                     Ok(Err(error)) => {
-                        let locale = self.locale.get_untracked();
-                        self.fail(i18n::clipboard_read_failed(locale, &error));
+                        if !paste_cancel.load(Ordering::Relaxed) {
+                            self.state
+                                .update(|m| m.set_notice(Notice::ClipboardReadFailed(error)));
+                        }
                         return;
                     }
                     Err(error) => {
-                        let locale = self.locale.get_untracked();
-                        self.fail(i18n::clipboard_read_failed(locale, &error));
+                        if !paste_cancel.load(Ordering::Relaxed) {
+                            self.state.update(|m| {
+                                m.set_notice(Notice::ClipboardReadFailed(error.to_string()))
+                            });
+                        }
                         return;
                     }
                 }
             }
+            if paste_cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let has_image = clipboard_has_image().await;
             let text = clipboard_string().await;
+            if paste_cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let cancel_lines = paste_cancel.clone();
             let paths = if text.trim().is_empty() {
                 Vec::new()
             } else {
                 blocking(move || {
-                    text.lines()
-                        .filter_map(|line| {
-                            let line = line.trim().trim_matches('"');
-                            if line.is_empty() {
-                                return None;
+                    let mut out = Vec::new();
+                    for line in text.lines() {
+                        if cancel_lines.load(Ordering::Relaxed) {
+                            return Vec::new();
+                        }
+                        let line = line.trim().trim_matches('"');
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let path = if line.starts_with("file:") {
+                            match jobs::file_url(line) {
+                                Some(p) => p,
+                                None => continue,
                             }
-                            let path = if line.starts_with("file:") {
-                                jobs::file_url(line)?
-                            } else {
-                                PathBuf::from(line)
-                            };
-                            path.exists().then_some(path)
-                        })
-                        .collect::<Vec<_>>()
+                        } else {
+                            PathBuf::from(line)
+                        };
+                        if path.exists() {
+                            out.push(path);
+                        }
+                    }
+                    out
                 })
                 .await
                 .unwrap_or_default()
             };
+            if paste_cancel.load(Ordering::Relaxed) {
+                return;
+            }
             if !paths.is_empty() {
                 self.import(paths);
             } else {
-                let s = i18n::tr(self.locale.get_untracked());
-                self.fail(
-                    if has_image {
-                        s.clipboard_image_too_large
+                self.state.update(|m| {
+                    m.set_notice(if has_image {
+                        Notice::ClipboardImageTooLarge
                     } else {
-                        s.clipboard_empty
-                    }
-                    .into(),
-                );
+                        Notice::ClipboardEmpty
+                    });
+                });
             }
         });
+        self.imports.with(|tasks| tasks.push(task));
     }
 
     pub(crate) fn finish_clipboard_paste(self, path: PathBuf) {
@@ -942,45 +1034,49 @@ impl Ui {
             }
             Action::Reveal(target) => self.reveal(target),
             Action::MissingOutputDir => {
-                self.state.update(|m| {
-                    let msg = i18n::tr(m.locale()).select_output_dir_first;
-                    m.notice_with_kind(msg.into(), true, NoticeKind::MissingOutputDir);
-                });
+                self.state
+                    .update(|m| m.set_notice(Notice::SelectOutputDirFirst));
             }
             Action::Run(candidates) => {
                 self.state.update(|m| m.dialog = true);
                 self.spawn(async move {
                     let options = self.state.with_untracked(|m| m.options().clone());
-                    let overwrites = if would_overwrite(&options) {
-                        true
-                    } else {
-                        let check_opts = options.clone();
-                        blocking(move || {
-                            ghostie_core::batch_overwrites_originals(&candidates, &check_opts)
-                        })
-                        .await
-                        .unwrap_or(true)
+                    let check_opts = options.clone();
+                    let Ok((items, paths)) = blocking(move || {
+                        let mut items = candidates;
+                        let mut paths = String::new();
+                        for item in &mut items {
+                            if let Some(path) = item.prepare_overwrite(&check_opts) {
+                                paths.push('\n');
+                                paths.push_str(&path.to_string_lossy());
+                            }
+                        }
+                        (items, paths)
+                    })
+                    .await
+                    else {
+                        self.state.update(|m| m.dialog = false);
+                        self.fail(ghostie_core::Error::UnconfirmedOverwrite.to_string());
+                        return;
                     };
-                    if overwrites && !self.confirm().await {
+                    if !paths.is_empty() && !self.confirm(&paths).await {
                         self.state.update(|m| {
                             m.dialog = false;
                             restore_safe_suffix(&mut m.config.active_mut().options);
                             m.changed();
                             m.widget_epoch += 1;
-                            let msg = i18n::tr(m.locale()).overwrite_cancelled_notice;
-                            m.notice(msg.into(), false);
+                            m.set_notice(Notice::OverwriteCancelled);
                         });
                         self.persist(false);
                         return;
                     }
 
-                    let mut items = Vec::new();
                     let cancel = Arc::new(AtomicBool::new(false));
                     let worker_cancel = cancel.clone();
                     batch(|| {
                         self.state.update(|m| {
                             m.dialog = false;
-                            items = m.batch_items(rerun);
+                            m.begin_batch(&items);
                             m.running = !items.is_empty();
                             m.stopping = false;
                             m.started = Some(Instant::now());

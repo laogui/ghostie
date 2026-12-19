@@ -16,22 +16,22 @@ pub fn target_size(width: u32, height: u32, target_w: u32, target_h: u32) -> (u3
 }
 
 pub fn safe_subfolder(name: &str) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty() || name == "." || name == ".." {
-        return None;
-    }
     let cleaned: String = name
+        .trim()
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '\0' => '_',
             _ => c,
         })
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
+    let cleaned = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return None;
+    }
+    let mut components = Path::new(cleaned).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(cleaned.to_owned()),
+        _ => None,
     }
 }
 
@@ -69,16 +69,22 @@ pub fn output_path(
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf(),
         crate::SaveMode::Custom => {
-            let directory = options.custom_directory.trim();
-            if directory.is_empty() {
+            if options.custom_directory.trim().is_empty() {
                 return Err(crate::Error::MissingOutputDir);
             }
-            PathBuf::from(directory)
+            PathBuf::from(&options.custom_directory)
         }
     };
-    let parent = match options.effective_subfolder() {
-        Some(name) => parent.join(name),
-        None => parent,
+    let parent = if options.add_subfolder {
+        match options.effective_subfolder() {
+            Some(name) => parent.join(name),
+            None if !options.subfolder_name.trim().is_empty() => {
+                return Err(crate::Error::InvalidSubfolder);
+            }
+            None => parent,
+        }
+    } else {
+        parent
     };
 
     let mut file_name = match input.file_stem().filter(|s| !s.is_empty()) {
@@ -111,12 +117,14 @@ pub fn example_names(options: &OptimizeOptions) -> (String, String) {
         OutputFormat::Original => "png",
         other => resolve_format(ImageFormat::Png, other).extension(),
     };
-    let sub = match safe_subfolder(&options.subfolder_name) {
+    let sub = match options.effective_subfolder() {
         Some(folder) => format!("/{folder}/example.{ext}"),
         None => format!("example.{ext}"),
     };
-    let suffix = safe_suffix(&options.suffix);
-    let suffixed = format!("example{suffix}.{ext}");
+    let suffixed = match options.effective_suffix() {
+        Some(suffix) => format!("example{suffix}.{ext}"),
+        None => format!("example.{ext}"),
+    };
     (sub, suffixed)
 }
 
@@ -197,6 +205,9 @@ pub struct ScanFilter {
     pub skip_dir_name: Option<String>,
     /// Skip this folder (the current custom output folder).
     pub skip_dir: Option<PathBuf>,
+    /// When scanning the custom output folder itself as a top-level drop, skip
+    /// direct children whose stem ends with this output suffix.
+    pub skip_suffix_in_dir: Option<(PathBuf, String)>,
 }
 
 /// Result of scanning dropped/picked paths for supported image files.
@@ -210,26 +221,27 @@ impl ScanFilter {
     pub fn from_options(options: &OptimizeOptions) -> Self {
         match options.save_mode {
             crate::SaveMode::Custom => {
-                let skip_dir = Some(options.custom_directory.trim())
-                    .filter(|dir| !dir.is_empty())
-                    .map(|dir| {
-                        let base = PathBuf::from(dir);
-                        let target = match options.effective_subfolder() {
-                            Some(sub) => base.join(sub),
-                            None => base,
-                        };
-                        fs::canonicalize(&target).unwrap_or(target)
-                    });
+                let skip_dir = (!options.custom_directory.trim().is_empty()).then(|| {
+                    let base = PathBuf::from(&options.custom_directory);
+                    let target = match options.effective_subfolder() {
+                        Some(sub) => base.join(sub),
+                        None => base,
+                    };
+                    fs::canonicalize(&target).unwrap_or(target)
+                });
+                let skip_suffix_in_dir = skip_dir.clone().zip(options.effective_suffix());
                 Self {
                     skip_suffix: None,
                     skip_dir_name: None,
                     skip_dir,
+                    skip_suffix_in_dir,
                 }
             }
             crate::SaveMode::Original => Self {
                 skip_suffix: options.effective_suffix(),
                 skip_dir_name: options.effective_subfolder(),
                 skip_dir: None,
+                skip_suffix_in_dir: None,
             },
         }
     }
@@ -254,11 +266,28 @@ impl ScanFilter {
     }
 
     fn skips_file(&self, file: &Path) -> bool {
-        let Some(suffix) = &self.skip_suffix else {
-            return false;
-        };
-        file.file_stem()
-            .is_some_and(|stem| os_str_ends_with_suffix(stem, suffix))
+        if let Some(suffix) = &self.skip_suffix {
+            if file
+                .file_stem()
+                .is_some_and(|stem| os_str_ends_with_suffix(stem, suffix))
+            {
+                return true;
+            }
+        }
+        if let Some((dir, suffix)) = &self.skip_suffix_in_dir {
+            let parent_matches = file
+                .parent()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .is_some_and(|parent| &parent == dir);
+            if parent_matches
+                && file
+                    .file_stem()
+                    .is_some_and(|stem| os_str_ends_with_suffix(stem, suffix))
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -391,9 +420,8 @@ fn collect_one(
 /// one is set, otherwise Pictures/Compressed. Never the system temp folder,
 /// where results would be hard to find and may be cleaned up.
 pub fn paste_directory(options: &OptimizeOptions) -> PathBuf {
-    let custom = options.custom_directory.trim();
-    if options.save_mode == crate::SaveMode::Custom && !custom.is_empty() {
-        PathBuf::from(custom)
+    if options.save_mode == crate::SaveMode::Custom && !options.custom_directory.trim().is_empty() {
+        PathBuf::from(&options.custom_directory)
     } else {
         PathBuf::from(crate::default_custom_directory())
     }
@@ -526,12 +554,20 @@ mod tests {
     #[test]
     fn example_names_follow_the_fields() {
         let mut options = opts();
+        options.add_subfolder = true;
         options.subfolder_name = "web".into();
+        options.add_suffix = true;
         options.suffix = "-min".into();
         options.output_format = OutputFormat::Webp;
         let (sub, suffix) = example_names(&options);
         assert_eq!(sub, "/web/example.webp");
         assert_eq!(suffix, "example-min.webp");
+
+        options.add_subfolder = false;
+        options.add_suffix = false;
+        let (sub_off, suffix_off) = example_names(&options);
+        assert_eq!(sub_off, "example.webp");
+        assert_eq!(suffix_off, "example.webp");
     }
 
     #[test]

@@ -19,8 +19,12 @@ pub struct AppConfig {
     pub language: LanguagePreference,
     pub presets: Vec<Preset>,
     /// Unknown top-level fields from newer config versions, preserved across saves.
-    #[serde(flatten, default)]
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
+    /// Non-empty when an existing config file failed to load (e.g. unreadable permissions).
+    /// Saving is refused while this is set so factory defaults never overwrite user presets.
+    #[serde(skip)]
+    pub load_error: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -38,6 +42,7 @@ impl AppConfig {
             language: LanguagePreference::System,
             presets: vec![Preset::builtin_default(), Preset::extreme(), Preset::web()],
             extra: serde_json::Map::new(),
+            load_error: None,
         }
     }
 
@@ -134,7 +139,7 @@ pub fn load_config() -> AppConfig {
     load_config_from(&config_file_path())
 }
 
-fn backup_broken_config(path: &Path) {
+fn backup_broken_config(path: &Path) -> Result<PathBuf, std::io::Error> {
     // Keep the unreadable file instead of overwriting the user's
     // presets with factory defaults on the next save.
     let ts = std::time::SystemTime::now()
@@ -147,34 +152,50 @@ fn backup_broken_config(path: &Path) {
         backup = path.with_extension(format!("json.broken-{ts}-{seq}"));
         seq += 1;
     }
-    let _ = fs::rename(path, backup);
+    fs::rename(path, &backup)?;
+    Ok(backup)
 }
 
-fn backup_future_config(path: &Path, version: u32, raw_bytes: &[u8]) {
-    let backup = path.with_extension(format!("json.v{version}.bak"));
-    if !backup.exists() {
-        let _ = fs::write(backup, raw_bytes);
-    }
-}
+pub const FUTURE_CONFIG: &str = "Configuration was created by a newer version of Ghostie";
 
 pub fn load_config_from(path: &Path) -> AppConfig {
     let mut config = match fs::read(path) {
-        Ok(bytes) => match std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|text| serde_json::from_str::<AppConfig>(text).ok())
-        {
-            Some(config) => {
-                if config.version > CONFIG_VERSION {
-                    backup_future_config(path, config.version, &bytes);
+        Ok(bytes) => {
+            // Inspect the version before decoding fields whose types may have changed.
+            #[derive(Deserialize)]
+            struct Header {
+                version: u64,
+            }
+            if let Ok(header) = serde_json::from_slice::<Header>(&bytes) {
+                if header.version > u64::from(CONFIG_VERSION) {
+                    let backup = path.with_extension(format!("json.v{}.bak", header.version));
+                    if !backup.exists() {
+                        let _ = crate::atomic_write_mode(&backup, &bytes, false);
+                    }
+                    let mut config = serde_json::from_slice::<AppConfig>(&bytes)
+                        .unwrap_or_else(|_| AppConfig::fresh());
+                    config.load_error = Some(FUTURE_CONFIG.into());
+                    config.normalize();
+                    return config;
                 }
-                config
             }
-            None => {
-                backup_broken_config(path);
-                AppConfig::fresh()
+            match serde_json::from_slice::<AppConfig>(&bytes).ok() {
+                Some(config) => config,
+                None => {
+                    let mut fresh = AppConfig::fresh();
+                    if let Err(err) = backup_broken_config(path) {
+                        fresh.load_error = Some(err.to_string());
+                    }
+                    fresh
+                }
             }
-        },
-        Err(_) => AppConfig::fresh(),
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => AppConfig::fresh(),
+        Err(err) => {
+            let mut fresh = AppConfig::fresh();
+            fresh.load_error = Some(err.to_string());
+            fresh
+        }
     };
     config.normalize();
     config
@@ -185,6 +206,12 @@ pub fn save_config(config: &AppConfig) -> Result<(), Error> {
 }
 
 pub fn save_config_to(config: &AppConfig, path: &Path) -> Result<(), Error> {
+    if let Some(ref reason) = config.load_error {
+        return Err(Error::ConfigReadOnly(reason.clone()));
+    }
+    if config.version > CONFIG_VERSION {
+        return Err(Error::ConfigReadOnly(FUTURE_CONFIG.into()));
+    }
     let json = serde_json::to_vec_pretty(config).map_err(|err| Error::Config(err.to_string()))?;
     crate::atomic_write(path, &json)
 }
@@ -360,7 +387,10 @@ mod tests {
             loaded.version, 2,
             "must not downgrade version > CONFIG_VERSION"
         );
-        save_config_to(&loaded, &path).unwrap();
+        assert!(matches!(
+            save_config_to(&loaded, &path),
+            Err(Error::ConfigReadOnly(_))
+        ));
 
         let saved_val: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

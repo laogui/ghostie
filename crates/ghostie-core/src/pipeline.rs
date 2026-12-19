@@ -22,6 +22,7 @@ use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, EncodableLayout, ExtendedColorType, ImageDecoder, ImageEncoder, Limits};
 use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 
 use crate::paths::{output_path, resolve_format};
 use crate::{Error, InterlaceMode, OptimizeOptions, StripMode};
@@ -284,7 +285,7 @@ pub struct Probe {
 }
 
 /// Fast header-only probe: reads file size, sniffs format via first 64 bytes
-/// (with extension fallback), and reads image dimensions without decoding pixels.
+/// (with extension fallback), and reads oriented image dimensions without decoding pixels.
 pub fn probe_header(path: &Path) -> Probe {
     let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut header = [0u8; 64];
@@ -293,14 +294,26 @@ pub fn probe_header(path: &Path) -> Probe {
         .and_then(|mut file| file.read(&mut header).ok())
         .and_then(|len| sniff_format(&header[..len], path))
         .or_else(|| ImageFormat::from_path(path));
-    let dims = image::image_dimensions(path).ok().or_else(|| {
-        image::ImageReader::open(path)
-            .ok()?
-            .with_guessed_format()
-            .ok()?
-            .into_dimensions()
-            .ok()
-    });
+    let dims = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_decoder().ok())
+        .map(|mut decoder| {
+            let (raw_w, raw_h) = decoder.dimensions();
+            let mut orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            if orientation == Orientation::NoTransforms
+                && matches!(format, Some(ImageFormat::Webp | ImageFormat::Png))
+                && file_size > 0
+                && file_size <= MAX_FILE_BYTES
+            {
+                if let Ok(bytes) = fs::read(path) {
+                    orientation = fallback_container_orientation(&bytes, format)
+                        .unwrap_or(Orientation::NoTransforms);
+                }
+            }
+            oriented_dimensions(raw_w, raw_h, orientation)
+        })
+        .or_else(|| image::image_dimensions(path).ok());
     Probe {
         file_size,
         width: dims.map(|(w, _)| w),
@@ -334,6 +347,75 @@ pub fn thumbnail_png(path: &Path, max_edge: u32) -> Result<Vec<u8>, Error> {
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
     PngEncoder::new(&mut buf).write_image(rgba, width, height, ExtendedColorType::Rgba8)?;
+    Ok(buf)
+}
+
+/// Decode a local clipboard image into a PNG while rejecting animations/multi-page TIFFs,
+/// applying EXIF orientation (including WebP `Exif\0\0` and PNG `eXIf`), and preserving
+/// 16-bit depth, grayscale model, ICC profiles, and PNG color chunks.
+pub fn decode_clipboard_to_png(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let sniffed = sniff_format(bytes, Path::new("clipboard"));
+    if let Some(format) = sniffed {
+        if is_animated(bytes, format) {
+            return Err(Error::Animated);
+        }
+        if format == ImageFormat::Tiff && is_multipage_tiff(bytes) {
+            return Err(Error::MultiPageTiff);
+        }
+        if format == ImageFormat::Avif {
+            return Err(Error::AvifDecodeUnsupported);
+        }
+    }
+    let decoded = decode_oriented(bytes)?;
+    let (w, h) = (decoded.image.width(), decoded.image.height());
+    check_pixel_budget(w, h)?;
+    let (pixels_is_gray, color, owned_bytes): (bool, ExtendedColorType, Vec<u8>) =
+        match decoded.image {
+            DynamicImage::ImageLuma8(img) => (true, ExtendedColorType::L8, img.into_raw()),
+            DynamicImage::ImageLumaA8(img) => (true, ExtendedColorType::La8, img.into_raw()),
+            DynamicImage::ImageRgb8(img) => (false, ExtendedColorType::Rgb8, img.into_raw()),
+            DynamicImage::ImageRgba8(img) => (false, ExtendedColorType::Rgba8, img.into_raw()),
+            DynamicImage::ImageLuma16(img) => (
+                true,
+                ExtendedColorType::L16,
+                EncodableLayout::as_bytes(img.as_raw().as_slice()).to_vec(),
+            ),
+            DynamicImage::ImageLumaA16(img) => (
+                true,
+                ExtendedColorType::La16,
+                EncodableLayout::as_bytes(img.as_raw().as_slice()).to_vec(),
+            ),
+            DynamicImage::ImageRgb16(img) => (
+                false,
+                ExtendedColorType::Rgb16,
+                EncodableLayout::as_bytes(img.as_raw().as_slice()).to_vec(),
+            ),
+            DynamicImage::ImageRgba16(img) => (
+                false,
+                ExtendedColorType::Rgba16,
+                EncodableLayout::as_bytes(img.as_raw().as_slice()).to_vec(),
+            ),
+            other => {
+                let rgba16 = other.into_rgba16();
+                (
+                    false,
+                    ExtendedColorType::Rgba16,
+                    EncodableLayout::as_bytes(rgba16.as_raw().as_slice()).to_vec(),
+                )
+            }
+        };
+    let mut buf = Vec::new();
+    let mut encoder = PngEncoder::new(&mut buf);
+    let mut wrote_icc = false;
+    if let Some(icc) = decoded.icc {
+        if icc_compatible_with(&icc, pixels_is_gray) && encoder.set_icc_profile(icc).is_ok() {
+            wrote_icc = true;
+        }
+    }
+    encoder.write_image(&owned_bytes, w, h, color)?;
+    if !wrote_icc && !decoded.png_color_chunks.is_empty() {
+        insert_png_chunks_after_ihdr(&mut buf, &decoded.png_color_chunks);
+    }
     Ok(buf)
 }
 
@@ -373,15 +455,104 @@ impl OutcomeAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFingerprint {
+    pub path: PathBuf,
+    pub len: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub sha256: [u8; 32],
+    #[cfg(unix)]
+    pub dev_ino: Option<(u64, u64)>,
+}
+
+impl OutputFingerprint {
+    /// Capture on-disk identity and SHA-256 content hash for a newly written file.
+    pub fn capture(path: &Path, bytes: &[u8]) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self::from_digest(path, &meta, Sha256::digest(bytes).into()))
+    }
+
+    fn from_file(path: &Path) -> Option<Self> {
+        let file = fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if meta.len() > MAX_FILE_BYTES {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        if std::io::copy(&mut file.take(meta.len() + 1), &mut hash).ok()? != meta.len() {
+            return None;
+        }
+        SourceStamp::from_metadata(&meta, meta.len())
+            .verify_unmodified(path)
+            .ok()?;
+        Some(Self::from_digest(path, &meta, hash.finalize().into()))
+    }
+
+    fn from_digest(path: &Path, meta: &fs::Metadata, sha256: [u8; 32]) -> Self {
+        let mtime = filetime::FileTime::from_last_modification_time(meta);
+        #[cfg(unix)]
+        let dev_ino = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        Self {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            mtime_secs: mtime.unix_seconds(),
+            mtime_nanos: mtime.nanoseconds(),
+            sha256,
+            #[cfg(unix)]
+            dev_ino,
+        }
+    }
+
+    /// True only when `dest` points to the same path and its metadata and bytes
+    /// on disk still exactly match the previously written output.
+    pub fn matches_on_disk(&self, dest: &Path) -> bool {
+        if !paths_equal(&self.path, dest) {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(dest) else {
+            return false;
+        };
+        if meta.len() != self.len {
+            return false;
+        }
+        let mtime = filetime::FileTime::from_last_modification_time(&meta);
+        if mtime.unix_seconds() != self.mtime_secs || mtime.nanoseconds() != self.mtime_nanos {
+            return false;
+        }
+        #[cfg(unix)]
+        if let Some(dev_ino) = self.dev_ino {
+            use std::os::unix::fs::MetadataExt;
+            if (meta.dev(), meta.ino()) != dev_ino {
+                return false;
+            }
+        }
+        let Ok(file) = fs::File::open(dest) else {
+            return false;
+        };
+        let mut hash = Sha256::new();
+        let read = std::io::copy(&mut file.take(self.len.saturating_add(1)), &mut hash);
+        matches!(read, Ok(n) if n == self.len) && <[u8; 32]>::from(hash.finalize()) == self.sha256
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptimizeOutcome {
     pub output: PathBuf,
     pub original_size: u64,
     pub new_size: u64,
     pub width: u32,
     pub height: u32,
+    /// Actual oriented source dimensions observed when this run read the input.
+    pub source_width: u32,
+    pub source_height: u32,
     /// True when the output holds the original bytes (copied or untouched).
     pub kept_original: bool,
     pub action: OutcomeAction,
+    /// Identity of the written output file, used to detect external changes before reprocessing.
+    pub output_fingerprint: Option<OutputFingerprint>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,17 +605,69 @@ pub fn bytes_to_commit<'a>(
 pub struct BatchItem {
     pub id: u64,
     pub path: PathBuf,
-    /// A target this item may replace even when replacing existing files is
-    /// off: the output it produced in an earlier run of this session.
-    pub replace_ok: Option<PathBuf>,
+    /// Identity of the output this item produced in an earlier run of this
+    /// session, allowed to be replaced only if the file on disk still matches.
+    pub replace_ok: Option<OutputFingerprint>,
+    /// All source paths in the active session list that must not be overwritten
+    /// by another item's output, even when those rows are not part of this retry batch.
+    pub protected_sources: Arc<[PathBuf]>,
+    overwrite: Option<OverwriteApproval>,
+}
+
+#[derive(Debug, Clone)]
+struct OverwriteApproval {
+    source: OutputFingerprint,
+    destination: PathBuf,
+    resolved: PathBuf,
 }
 
 impl BatchItem {
+    /// Prepare a single-use batch before showing the confirmation dialog.
+    /// Discard the prepared items if the user declines.
+    pub fn prepare_overwrite(&mut self, options: &OptimizeOptions) -> Option<&Path> {
+        self.overwrite = None;
+        let resolved = fs::canonicalize(&self.path).ok()?;
+        let destination = planned_destination(&self.path, options)?;
+        if resolve_path_for_key(&destination) != resolved {
+            return None;
+        }
+        let source = OutputFingerprint::from_file(&self.path)?;
+        self.overwrite = Some(OverwriteApproval {
+            source,
+            destination,
+            resolved,
+        });
+        Some(&self.path)
+    }
+
+    fn verify_overwrite(&self, dest: &Path, original: Option<&[u8]>) -> Result<(), Error> {
+        let approval = self.overwrite.as_ref().ok_or(Error::UnconfirmedOverwrite)?;
+        if self.path != approval.source.path
+            || dest != approval.destination
+            || resolve_path_for_key(dest) != approval.resolved
+            || fs::canonicalize(&self.path)? != approval.resolved
+        {
+            return Err(Error::UnconfirmedOverwrite);
+        }
+        let matches = match original {
+            Some(bytes) => {
+                OutputFingerprint::capture(&self.path, bytes).as_ref() == Some(&approval.source)
+            }
+            None => approval.source.matches_on_disk(&self.path),
+        };
+        if !matches {
+            return Err(Error::SourceModified);
+        }
+        Ok(())
+    }
+
     pub fn new(id: u64, path: PathBuf) -> Self {
         Self {
             id,
             path,
             replace_ok: None,
+            protected_sources: Arc::from([]),
+            overwrite: None,
         }
     }
 }
@@ -525,7 +748,7 @@ pub fn run_batch(
     let conflicts = if cancel.load(Ordering::Acquire) {
         HashSet::new()
     } else {
-        batch_conflicts(&items, &options)
+        batch_conflicts(&items, &options, &cancel)
     };
     let threads = options.threads.resolve().max(1);
     // Large AVIF encodes already use their own threads; avoid N×2 oversubscription.
@@ -552,7 +775,8 @@ pub fn run_batch(
         let result = optimize_file_inner(
             &item.path,
             &options,
-            item.replace_ok.as_deref(),
+            item.replace_ok.as_ref(),
+            Some(item),
             Some(&cancel),
             Some(&budget),
             &|progress| {
@@ -580,46 +804,125 @@ pub fn run_batch(
     }
 }
 
-fn path_key(path: &Path) -> PathBuf {
-    if let Ok(path) = fs::canonicalize(path) {
-        return case_normalized(path);
+/// Resolve a path component-by-component, following symlinks for existing
+/// prefixes and collapsing `nonexistent/..` only when `nonexistent` is truly
+/// absent (so `create_dir_all` would create a normal directory, not a symlink).
+fn resolve_path_for_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
     }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(path)
     };
-    let parent = absolute.parent().map(path_key).unwrap_or_default();
-    case_normalized(parent.join(absolute.file_name().unwrap_or_default()))
+    let mut resolved = PathBuf::new();
+    let mut on_disk = true;
+    for comp in absolute.components() {
+        match comp {
+            std::path::Component::Prefix(p) => {
+                resolved.push(p.as_os_str());
+            }
+            std::path::Component::RootDir => {
+                resolved.push(std::path::Component::RootDir.as_os_str());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(seg) => {
+                resolved.push(seg);
+                if on_disk {
+                    match fs::canonicalize(&resolved) {
+                        Ok(canon) => resolved = canon,
+                        Err(_) => on_disk = false,
+                    }
+                }
+            }
+            std::path::Component::ParentDir => {
+                if on_disk {
+                    resolved.push("..");
+                    if let Ok(canon) = fs::canonicalize(&resolved) {
+                        resolved = canon;
+                    } else {
+                        resolved.pop();
+                        resolved.pop();
+                    }
+                } else {
+                    let is_absent = matches!(
+                        fs::symlink_metadata(&resolved),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                    );
+                    if is_absent && resolved.pop() {
+                        if let Ok(canon) = fs::canonicalize(&resolved) {
+                            resolved = canon;
+                            on_disk = true;
+                        }
+                    } else {
+                        resolved.push("..");
+                    }
+                }
+            }
+        }
+    }
+    resolved
 }
 
 fn case_normalized(path: PathBuf) -> PathBuf {
-    // Conservative on platforms whose default filesystem is case insensitive.
+    // Conservative fallback on platforms whose default filesystem is case insensitive.
     if cfg!(any(target_os = "macos", target_os = "windows")) {
-        PathBuf::from(path.to_string_lossy().to_lowercase())
+        PathBuf::from(path.to_string_lossy().to_lowercase().replace('ς', "σ"))
     } else {
         path
     }
 }
 
-/// True when `input`'s resolved destination path under `options` is `input` itself.
-pub fn input_overwrites_source(input: &Path, options: &OptimizeOptions) -> bool {
+fn nearest_existing_dir(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut cur = path.to_path_buf();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(meta) = fs::metadata(&cur) {
+            if meta.is_dir() {
+                if let Ok(canon) = fs::canonicalize(&cur) {
+                    let mut rel = PathBuf::new();
+                    for seg in tail.into_iter().rev() {
+                        rel.push(seg);
+                    }
+                    return Some((canon, rel));
+                }
+            }
+        }
+        let name = cur.file_name()?.to_os_string();
+        tail.push(name);
+        if !cur.pop() {
+            return None;
+        }
+    }
+}
+
+fn planned_destination(input: &Path, options: &OptimizeOptions) -> Option<PathBuf> {
     let mut header = [0; 64];
     let format = fs::File::open(input)
         .ok()
         .and_then(|mut file| file.read(&mut header).ok())
         .and_then(|len| sniff_format(&header[..len], input))
         .or_else(|| ImageFormat::from_path(input));
-    let Some(format) = format else {
-        return false;
-    };
-    let Ok(dest) = output_path(
+    output_path(
         input,
         options,
-        resolve_format(format, options.output_format),
-    ) else {
+        resolve_format(format?, options.output_format),
+    )
+    .ok()
+}
+
+pub fn input_overwrites_source(input: &Path, options: &OptimizeOptions) -> bool {
+    let Some(dest) = planned_destination(input, options) else {
         return false;
     };
+    let resolved_dest = resolve_path_for_key(&dest);
+    if resolved_dest
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
     paths_equal(input, &dest)
 }
 
@@ -630,34 +933,142 @@ pub fn batch_overwrites_originals(items: &[BatchItem], options: &OptimizeOptions
         .any(|item| input_overwrites_source(&item.path, options))
 }
 
-fn batch_conflicts(items: &[BatchItem], options: &OptimizeOptions) -> HashSet<u64> {
-    let sources: HashMap<_, _> = items
-        .iter()
-        .map(|item| (path_key(&item.path), item.id))
-        .collect();
-    let mut outputs: HashMap<PathBuf, Vec<u64>> = HashMap::new();
-    let mut conflicts = HashSet::new();
+fn protected_source_keys(
+    items: &[BatchItem],
+    cancel: &AtomicBool,
+    mut resolve: impl FnMut(&Path) -> PathBuf,
+) -> Option<HashSet<PathBuf>> {
+    // Track canonical source paths for BOTH active items AND protected sibling
+    // sources from the session list (e.g. already-finished rows during a retry).
+    let mut groups = HashSet::new();
+    let mut sources = HashSet::new();
     for item in items {
-        let mut header = [0; 64];
-        let format = fs::File::open(&item.path)
-            .ok()
-            .and_then(|mut file| file.read(&mut header).ok())
-            .and_then(|len| sniff_format(&header[..len], &item.path));
-        let Some(format) = format else { continue };
-        let Ok(dest) = output_path(
-            &item.path,
-            options,
-            resolve_format(format, options.output_format),
-        ) else {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        sources.insert(&item.path);
+        // Rows in a session share one Arc. Traverse each allocation only once.
+        if groups.insert(Arc::as_ptr(&item.protected_sources)) {
+            for path in item.protected_sources.iter() {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                sources.insert(path);
+            }
+        }
+    }
+    let mut exact_sources = HashSet::new();
+    for path in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        exact_sources.insert(resolve(path));
+    }
+
+    Some(exact_sources)
+}
+
+fn batch_conflicts(
+    items: &[BatchItem],
+    options: &OptimizeOptions,
+    cancel: &AtomicBool,
+) -> HashSet<u64> {
+    let Some(exact_sources) = protected_source_keys(items, cancel, resolve_path_for_key) else {
+        return HashSet::new();
+    };
+    let mut conflicts = HashSet::new();
+    // Group planned destinations by their nearest existing ancestor directory so
+    // we can probe actual filesystem name-equivalence rules (APFS Unicode
+    // normalization, Greek sigma / case folding, case-sensitive vs insensitive).
+    let mut by_ancestor: HashMap<PathBuf, Vec<(u64, PathBuf, PathBuf)>> = HashMap::new();
+    let mut fallback_outputs: HashMap<PathBuf, Vec<u64>> = HashMap::new();
+
+    for item in items {
+        if cancel.load(Ordering::Relaxed) {
+            return HashSet::new();
+        }
+        let Some(dest) = planned_destination(&item.path, options) else {
             continue;
         };
-        let key = path_key(&dest);
-        if sources.get(&key).is_some_and(|id| *id != item.id) {
+        let src_resolved = resolve_path_for_key(&item.path);
+        let dest_resolved = resolve_path_for_key(&dest);
+        // Because every protected source exists on disk, `resolve_path_for_key(&dest)`
+        // canonicalizes case/Unicode-equivalent paths on the host filesystem directly
+        // to the existing source's canonical path.
+        if dest_resolved != src_resolved && exact_sources.contains(&dest_resolved) {
             conflicts.insert(item.id);
         }
-        outputs.entry(key).or_default().push(item.id);
+        if let Some((ancestor, rel)) = nearest_existing_dir(&dest_resolved) {
+            if !rel.as_os_str().is_empty() {
+                by_ancestor
+                    .entry(ancestor)
+                    .or_default()
+                    .push((item.id, rel, dest_resolved));
+                continue;
+            }
+        }
+        fallback_outputs
+            .entry(case_normalized(dest_resolved))
+            .or_default()
+            .push(item.id);
     }
-    for ids in outputs.values().filter(|ids| ids.len() > 1) {
+
+    for (ancestor, entries) in by_ancestor {
+        if cancel.load(Ordering::Relaxed) {
+            return HashSet::new();
+        }
+        if entries.len() < 2 {
+            continue;
+        }
+        let probe_dir = tempfile::Builder::new()
+            .prefix(".ghostie-probe-")
+            .tempdir_in(&ancestor);
+        match probe_dir {
+            Ok(dir) => {
+                for (id, rel, _) in &entries {
+                    if cancel.load(Ordering::Relaxed) {
+                        return HashSet::new();
+                    }
+                    let target = dir.path().join(rel);
+                    if let Some(parent) = target.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    match fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                    {
+                        Ok(mut file) => {
+                            let _ = file.write_all(&id.to_le_bytes());
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                            conflicts.insert(*id);
+                            if let Ok(bytes) = fs::read(&target) {
+                                if bytes.len() == 8 {
+                                    let owner = u64::from_le_bytes([
+                                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+                                        bytes[6], bytes[7],
+                                    ]);
+                                    conflicts.insert(owner);
+                                }
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Err(_) => {
+                for (id, _, dest_resolved) in entries {
+                    fallback_outputs
+                        .entry(case_normalized(dest_resolved))
+                        .or_default()
+                        .push(id);
+                }
+            }
+        }
+    }
+
+    for ids in fallback_outputs.values().filter(|ids| ids.len() > 1) {
         conflicts.extend(ids);
     }
     conflicts
@@ -736,11 +1147,11 @@ pub fn optimize_file(
 }
 
 /// [`optimize_file`], additionally allowed to replace `replace_ok` when it is
-/// the target (the output of an earlier run of the same row).
+/// the target and its on-disk identity/contents still match the earlier output.
 pub fn optimize_file_with(
     input: &Path,
     options: &OptimizeOptions,
-    replace_ok: Option<&Path>,
+    replace_ok: Option<&OutputFingerprint>,
     progress: &dyn Fn(f32),
 ) -> Result<OptimizeOutcome, Error> {
     optimize_file_cancellable(input, options, replace_ok, None, progress)
@@ -750,17 +1161,18 @@ pub fn optimize_file_with(
 pub fn optimize_file_cancellable(
     input: &Path,
     options: &OptimizeOptions,
-    replace_ok: Option<&Path>,
+    replace_ok: Option<&OutputFingerprint>,
     cancel: Option<&AtomicBool>,
     progress: &dyn Fn(f32),
 ) -> Result<OptimizeOutcome, Error> {
-    optimize_file_inner(input, options, replace_ok, cancel, None, progress)
+    optimize_file_inner(input, options, replace_ok, None, cancel, None, progress)
 }
 
 fn optimize_file_inner(
     input: &Path,
     options: &OptimizeOptions,
-    replace_ok: Option<&Path>,
+    replace_ok: Option<&OutputFingerprint>,
+    batch_item: Option<&BatchItem>,
     cancel: Option<&AtomicBool>,
     budget: Option<&MemoryBudget>,
     progress: &dyn Fn(f32),
@@ -776,7 +1188,7 @@ fn optimize_file_inner(
     let (width, height) = match dim_reader.into_decoder() {
         Ok(mut decoder) => {
             let (raw_w, raw_h) = decoder.dimensions();
-            let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            let orientation = read_orientation(&original, Some(sniffed), &mut decoder);
             oriented_dimensions(raw_w, raw_h, orientation)
         }
         Err(_) if sniffed == ImageFormat::Avif => (0, 0),
@@ -787,12 +1199,21 @@ fn optimize_file_inner(
 
     let dest = output_path(input, options, concrete)?;
     let same_path = paths_equal(input, &dest);
-    let may_replace = same_path
-        || options.replace_existing
-        || replace_ok.is_some_and(|allowed| paths_equal(allowed, &dest));
-    if !may_replace && dest.exists() {
-        return Err(Error::TargetExists(dest));
+    if let Some(item) = batch_item {
+        if same_path || item.overwrite.is_some() {
+            item.verify_overwrite(&dest, Some(&original))?;
+        }
     }
+    let resolved_dest = resolve_path_for_key(&dest);
+    let verified_replace_ok = if !same_path && !options.replace_existing && dest.exists() {
+        match replace_ok {
+            Some(fp) if fp.matches_on_disk(&dest) => Some(fp),
+            _ => return Err(Error::TargetExists(dest)),
+        }
+    } else {
+        None
+    };
+    let may_replace = same_path || options.replace_existing || verified_replace_ok.is_some();
     check_cancel(cancel)?;
     progress(0.18);
 
@@ -816,20 +1237,36 @@ fn optimize_file_inner(
     } else {
         bytes_to_commit(plan, &original, &produced.bytes)
     };
-    let new_size = match written {
+    let (new_size, output_fingerprint) = match written {
         Some(bytes) => {
-            if same_path {
-                stamp.verify_unmodified(input)?;
-            }
-            check_cancel(cancel)?;
-            atomic_write_mode(&dest, bytes, may_replace)?;
+            atomic_write_checked(&dest, bytes, may_replace, || {
+                progress(0.97);
+                check_cancel(cancel)?;
+                if same_path {
+                    stamp.verify_unmodified(input)?;
+                    if let Some(item) = batch_item {
+                        item.verify_overwrite(&dest, None)?;
+                    }
+                } else if let Some(fp) = verified_replace_ok {
+                    if !fp.matches_on_disk(&dest) {
+                        return Err(Error::TargetExists(dest.clone()));
+                    }
+                }
+                if resolve_path_for_key(&dest) != resolved_dest
+                    || paths_equal(input, &dest) != same_path
+                {
+                    return Err(Error::UnconfirmedOverwrite);
+                }
+                check_cancel(cancel)
+            })?;
             if options.preserve_timestamps {
                 let _ = filetime::set_file_mtime(&dest, stamp.mtime);
             }
             let _ = fs::set_permissions(&dest, stamp.perms);
-            bytes.len() as u64
+            let fp = OutputFingerprint::capture(&dest, bytes);
+            (bytes.len() as u64, fp)
         }
-        None => original_size,
+        None => (original_size, None),
     };
 
     progress(1.0);
@@ -854,8 +1291,11 @@ fn optimize_file_inner(
         } else {
             produced.height
         },
+        source_width: width,
+        source_height: height,
         kept_original,
         action,
+        output_fingerprint,
     })
 }
 
@@ -889,6 +1329,7 @@ fn produce_bytes(
         // dimensions cannot be inspected for resizing or conversion.
         return Err(Error::AvifDecodeUnsupported);
     }
+    check_exact_shrink_only_conflict(width, height, options)?;
     let resize_target = planned_resize(width, height, options);
     let resizing = resize_target.is_some();
 
@@ -909,13 +1350,14 @@ fn produce_bytes(
                     .saturating_mul(4);
                 let _permit = budget.map(|b| b.acquire(est, cancel)).transpose()?;
                 progress(0.45);
+                let must_strip = png_has_strippable_metadata(original, options.strip);
                 let bytes = optimize_png_bytes(original, options)?;
                 progress(0.8);
                 Ok(Produced {
                     bytes,
                     width,
                     height,
-                    transformed: false,
+                    transformed: must_strip,
                     action: OutcomeAction::Optimized,
                 })
             }
@@ -925,7 +1367,8 @@ fn produce_bytes(
                 progress(0.6);
                 let bytes = strip_jpeg_metadata(original, options.strip)?;
                 progress(0.8);
-                let action = if bytes == original {
+                let stripped_changed = bytes != original;
+                let action = if !stripped_changed {
                     OutcomeAction::Copied
                 } else {
                     OutcomeAction::Optimized
@@ -934,7 +1377,7 @@ fn produce_bytes(
                     bytes,
                     width,
                     height,
-                    transformed: false,
+                    transformed: stripped_changed,
                     action,
                 })
             }
@@ -943,7 +1386,8 @@ fn produce_bytes(
                 progress(0.6);
                 let bytes = strip_webp_metadata(original)?;
                 progress(0.8);
-                let action = if bytes == original {
+                let stripped_changed = bytes != original;
+                let action = if !stripped_changed {
                     OutcomeAction::Copied
                 } else {
                     OutcomeAction::Optimized
@@ -952,7 +1396,7 @@ fn produce_bytes(
                     bytes,
                     width,
                     height,
-                    transformed: false,
+                    transformed: stripped_changed,
                     action,
                 })
             }
@@ -999,21 +1443,50 @@ fn produce_bytes(
     // Every strip mode keeps the ICC profile. Dropping it makes Display P3
     // photos from phones render gray, which is a color change, not cleanup.
     let icc = decoded.icc;
+    let png_color_chunks = decoded.png_color_chunks;
     let image = decoded.image;
     let (src_w, src_h) = (image.width(), image.height());
-    // Orientation may swap the axes, so plan the resize on the rotated size.
+    // Orientation may swap the axes, so check & plan the resize on the rotated size.
+    check_exact_shrink_only_conflict(src_w, src_h, options)?;
     let target = planned_resize(src_w, src_h, options);
     let actual_resizing = target.is_some();
     let (dst_w, dst_h) = target.unwrap_or((src_w, src_h));
     validate_output_size(dst_w, dst_h)?;
     if concrete == ImageFormat::Webp && (dst_w > WEBP_MAX_DIMENSION || dst_h > WEBP_MAX_DIMENSION) {
-        return Err(Error::OutputTooLarge);
+        return Err(Error::FormatOutputTooLarge {
+            format: ImageFormat::Webp,
+            max_edge: WEBP_MAX_DIMENSION,
+        });
     }
     check_cancel(cancel)?;
 
     let high_bit_depth = concrete == ImageFormat::Png
         && image.color().bytes_per_pixel() > image.color().channel_count();
-    let pixels = if high_bit_depth {
+    let keep_gray = matches!(concrete, ImageFormat::Png | ImageFormat::Jpeg)
+        && matches!(
+            image,
+            DynamicImage::ImageLuma8(_)
+                | DynamicImage::ImageLumaA8(_)
+                | DynamicImage::ImageLuma16(_)
+                | DynamicImage::ImageLumaA16(_)
+        )
+        && icc.as_deref().and_then(icc_color_space) != Some(b"RGB ");
+    let pixels = if keep_gray {
+        match (image, high_bit_depth) {
+            (DynamicImage::ImageLuma8(img), _) => Pixels::Luma8(img.into_raw()),
+            (DynamicImage::ImageLumaA8(img), _) => Pixels::LumaA8(img.into_raw()),
+            (DynamicImage::ImageLuma16(img), true) => Pixels::Luma16U16(img.into_raw()),
+            (DynamicImage::ImageLumaA16(img), true) => Pixels::LumaA16U16(img.into_raw()),
+            (DynamicImage::ImageLuma16(img), false) => {
+                Pixels::Luma8(Pixels::Luma16U16(img.into_raw()).into_luma8())
+            }
+            (DynamicImage::ImageLumaA16(img), false) => {
+                Pixels::LumaA8(Pixels::LumaA16U16(img.into_raw()).into_luma_a8())
+            }
+            (other, true) => Pixels::Rgba16U16(other.into_rgba16().into_raw()),
+            (other, false) => Pixels::Rgba8(other.into_rgba8().into_raw()),
+        }
+    } else if high_bit_depth {
         Pixels::Rgba16U16(image.into_rgba16().into_raw())
     } else {
         Pixels::Rgba8(image.into_rgba8().into_raw())
@@ -1026,8 +1499,35 @@ fn produce_bytes(
     };
     check_cancel(cancel)?;
     progress(0.55);
-    let bytes = encode_format(pixels, dst_w, dst_h, concrete, options, icc)?;
+    let mut bytes = encode_format(
+        pixels,
+        dst_w,
+        dst_h,
+        concrete,
+        options,
+        icc,
+        &png_color_chunks,
+    )?;
     progress(0.8);
+
+    let mut transformed = converting || actual_resizing;
+    // Issue 09: When explicit same-format lossy re-encoding also requests metadata
+    // stripping, never fall back to the unstripped original. Instead, losslessly
+    // strip the original first and compare against that clean candidate.
+    if explicit_lossy && !converting && !actual_resizing && options.strip != StripMode::None {
+        let stripped = match sniffed {
+            ImageFormat::Jpeg => strip_jpeg_metadata(original, options.strip)?,
+            ImageFormat::Webp => strip_webp_metadata(original)?,
+            _ => original.to_vec(),
+        };
+        if stripped != original {
+            transformed = true;
+            if options.keep_original_if_bigger && bytes.len() >= stripped.len() {
+                bytes = stripped;
+            }
+        }
+    }
+
     let action = if converting {
         OutcomeAction::Converted
     } else if actual_resizing {
@@ -1039,11 +1539,29 @@ fn produce_bytes(
         bytes,
         width: dst_w,
         height: dst_h,
-        // A same-format quality re-encode is optional, so a larger result can
-        // still fall back to the original. A resize or format change cannot.
-        transformed: converting || actual_resizing,
+        transformed,
         action,
     })
+}
+
+fn check_exact_shrink_only_conflict(
+    width: u32,
+    height: u32,
+    options: &OptimizeOptions,
+) -> Result<(), Error> {
+    if options.shrink_only && width > 0 && height > 0 {
+        if let crate::ResizeMode::Exact(tw, th) = options.resize_mode() {
+            if tw > width || th > height {
+                return Err(Error::ResizeShrinkOnlyConflict {
+                    src_w: width,
+                    src_h: height,
+                    dst_w: tw,
+                    dst_h: th,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
@@ -1119,11 +1637,88 @@ fn validate_image_bounded(
 struct Decoded {
     image: DynamicImage,
     icc: Option<Vec<u8>>,
+    png_color_chunks: Vec<([u8; 4], Vec<u8>)>,
 }
 
-/// Decode with allocation limits, read the ICC profile, and apply the EXIF
-/// orientation so phone photos are not saved sideways.
+fn read_orientation(
+    bytes: &[u8],
+    format: Option<ImageFormat>,
+    decoder: &mut impl ImageDecoder,
+) -> Orientation {
+    let from_decoder = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    if from_decoder != Orientation::NoTransforms {
+        return from_decoder;
+    }
+    fallback_container_orientation(bytes, format).unwrap_or(Orientation::NoTransforms)
+}
+
+fn fallback_container_orientation(
+    bytes: &[u8],
+    format: Option<ImageFormat>,
+) -> Option<Orientation> {
+    let fmt = format.or_else(|| sniff_format(bytes, Path::new("")))?;
+    match fmt {
+        ImageFormat::Webp => {
+            extract_webp_container_orientation(bytes).and_then(Orientation::from_exif)
+        }
+        ImageFormat::Png => extract_png_exif_orientation(bytes).and_then(Orientation::from_exif),
+        _ => None,
+    }
+}
+
+fn extract_webp_container_orientation(bytes: &[u8]) -> Option<u8> {
+    if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let container_end = 8usize.checked_add(riff_size)?;
+    if riff_size < 12 || container_end > bytes.len() {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= container_end {
+        let fourcc = &bytes[pos..pos + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(chunk_size)?;
+        if data_end > container_end {
+            return None;
+        }
+        if fourcc == b"EXIF" {
+            if let Some(orient) = extract_webp_exif_orientation(&bytes[data_start..data_end]) {
+                return Some(orient);
+            }
+        }
+        pos = if chunk_size % 2 == 1 && data_end < container_end {
+            data_end + 1
+        } else {
+            data_end
+        };
+    }
+    None
+}
+
+fn icc_color_space(icc: &[u8]) -> Option<&[u8]> {
+    icc.get(16..20)
+}
+
+fn icc_compatible_with(icc: &[u8], is_gray: bool) -> bool {
+    match icc_color_space(icc) {
+        Some(b"GRAY") => is_gray,
+        Some(b"RGB ") => !is_gray,
+        _ => true,
+    }
+}
+
+/// Decode with allocation limits, read the ICC profile & PNG color chunks, and
+/// apply the EXIF orientation so phone photos are not saved sideways.
 fn decode_oriented(bytes: &[u8]) -> Result<Decoded, Error> {
+    let sniffed = sniff_format(bytes, Path::new(""));
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(decode_limits());
     let mut decoder = match reader.into_decoder() {
@@ -1137,17 +1732,32 @@ fn decode_oriented(bytes: &[u8]) -> Result<Decoded, Error> {
         return Err(Error::TooLarge);
     }
     let icc = decoder.icc_profile().ok().flatten();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let orientation = read_orientation(bytes, sniffed, &mut decoder);
+    let png_color_chunks = if sniffed == Some(ImageFormat::Png) {
+        extract_png_color_chunks(bytes)
+    } else {
+        Vec::new()
+    };
     let mut image = match DynamicImage::from_decoder(decoder) {
         Ok(img) => img,
         Err(image::ImageError::Limits(_)) => return Err(Error::TooLarge),
         Err(err) => return Err(Error::Image(err)),
     };
     image.apply_orientation(orientation);
-    Ok(Decoded { image, icc })
+    Ok(Decoded {
+        image,
+        icc,
+        png_color_chunks,
+    })
 }
 
 enum Pixels {
+    Luma8(Vec<u8>),
+    LumaA8(Vec<u8>),
+    Luma16U16(Vec<u16>),
+    Luma16Bytes(Vec<u8>),
+    LumaA16U16(Vec<u16>),
+    LumaA16Bytes(Vec<u8>),
     Rgba8(Vec<u8>),
     /// 16-bit RGBA samples directly from `ImageBuffer<Rgba<u16>, Vec<u16>>`.
     Rgba16U16(Vec<u16>),
@@ -1155,9 +1765,48 @@ enum Pixels {
     Rgba16Bytes(Vec<u8>),
 }
 
+#[inline]
+fn u16_to_u8_rounded(v: u16) -> u8 {
+    ((u32::from(v) + 128) / 257) as u8
+}
+
+fn ne_u16_bytes_to_u8(mut data: Vec<u8>) -> Vec<u8> {
+    let count = data.len() / 2;
+    for i in 0..count {
+        let v = u16::from_ne_bytes([data[i * 2], data[i * 2 + 1]]);
+        data[i] = u16_to_u8_rounded(v);
+    }
+    data.truncate(count);
+    data
+}
+
 impl Pixels {
+    fn is_gray(&self) -> bool {
+        matches!(
+            self,
+            Self::Luma8(_)
+                | Self::LumaA8(_)
+                | Self::Luma16U16(_)
+                | Self::Luma16Bytes(_)
+                | Self::LumaA16U16(_)
+                | Self::LumaA16Bytes(_)
+        )
+    }
+
     fn as_png_bytes(&self) -> (&[u8], ExtendedColorType) {
         match self {
+            Self::Luma8(data) => (data.as_slice(), ExtendedColorType::L8),
+            Self::LumaA8(data) => (data.as_slice(), ExtendedColorType::La8),
+            Self::Luma16U16(data) => (
+                EncodableLayout::as_bytes(data.as_slice()),
+                ExtendedColorType::L16,
+            ),
+            Self::Luma16Bytes(data) => (data.as_slice(), ExtendedColorType::L16),
+            Self::LumaA16U16(data) => (
+                EncodableLayout::as_bytes(data.as_slice()),
+                ExtendedColorType::La16,
+            ),
+            Self::LumaA16Bytes(data) => (data.as_slice(), ExtendedColorType::La16),
             Self::Rgba8(data) => (data.as_slice(), ExtendedColorType::Rgba8),
             Self::Rgba16U16(data) => (
                 EncodableLayout::as_bytes(data.as_slice()),
@@ -1167,26 +1816,91 @@ impl Pixels {
         }
     }
 
-    /// Move an 8-bit buffer with zero copying, or round 16-bit samples via `(v + 128) / 257`.
-    fn into_rgba8(self) -> Vec<u8> {
-        #[inline]
-        fn u16_to_u8_rounded(v: u16) -> u8 {
-            ((u32::from(v) + 128) / 257) as u8
-        }
+    fn into_luma8(self) -> Vec<u8> {
         match self {
-            Self::Rgba8(data) => data,
-            Self::Rgba16U16(data) => data.into_iter().map(u16_to_u8_rounded).collect(),
-            Self::Rgba16Bytes(mut data) => {
-                let count = data.len() / 2;
-                for i in 0..count {
-                    let v = u16::from_ne_bytes([data[i * 2], data[i * 2 + 1]]);
-                    data[i] = u16_to_u8_rounded(v);
-                }
-                data.truncate(count);
-                data
+            Self::Luma8(data) => data,
+            Self::Luma16U16(data) => data.into_iter().map(u16_to_u8_rounded).collect(),
+            Self::Luma16Bytes(data) => ne_u16_bytes_to_u8(data),
+            Self::LumaA8(data) => flatten_luma_a_on_white(&data),
+            Self::LumaA16U16(data) => {
+                let la8: Vec<u8> = data.into_iter().map(u16_to_u8_rounded).collect();
+                flatten_luma_a_on_white(&la8)
+            }
+            Self::LumaA16Bytes(data) => {
+                let la8 = ne_u16_bytes_to_u8(data);
+                flatten_luma_a_on_white(&la8)
+            }
+            other => {
+                let rgba = other.into_rgba8();
+                rgba.as_chunks::<4>().0.iter().map(|px| px[0]).collect()
             }
         }
     }
+
+    fn into_luma_a8(self) -> Vec<u8> {
+        match self {
+            Self::LumaA8(data) => data,
+            Self::LumaA16U16(data) => data.into_iter().map(u16_to_u8_rounded).collect(),
+            Self::LumaA16Bytes(data) => ne_u16_bytes_to_u8(data),
+            other => {
+                let luma = other.into_luma8();
+                let mut out = Vec::with_capacity(luma.len() * 2);
+                for y in luma {
+                    out.push(y);
+                    out.push(255);
+                }
+                out
+            }
+        }
+    }
+
+    /// Move an 8-bit buffer with zero copying, or round 16-bit samples via `(v + 128) / 257`.
+    fn into_rgba8(self) -> Vec<u8> {
+        match self {
+            Self::Rgba8(data) => data,
+            Self::Rgba16U16(data) => data.into_iter().map(u16_to_u8_rounded).collect(),
+            Self::Rgba16Bytes(data) => ne_u16_bytes_to_u8(data),
+            Self::Luma8(data) => {
+                let mut out = Vec::with_capacity(data.len() * 4);
+                for y in data {
+                    out.extend_from_slice(&[y, y, y, 255]);
+                }
+                out
+            }
+            Self::LumaA8(data) => {
+                let mut out = Vec::with_capacity(data.len() * 2);
+                for px in data.as_chunks::<2>().0 {
+                    out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+                }
+                out
+            }
+            Self::Luma16U16(data) => {
+                let mut out = Vec::with_capacity(data.len() * 4);
+                for v in data {
+                    let y = u16_to_u8_rounded(v);
+                    out.extend_from_slice(&[y, y, y, 255]);
+                }
+                out
+            }
+            Self::Luma16Bytes(data) => Self::Luma8(ne_u16_bytes_to_u8(data)).into_rgba8(),
+            Self::LumaA16U16(data) => {
+                let la8: Vec<u8> = data.into_iter().map(u16_to_u8_rounded).collect();
+                Self::LumaA8(la8).into_rgba8()
+            }
+            Self::LumaA16Bytes(data) => Self::LumaA8(ne_u16_bytes_to_u8(data)).into_rgba8(),
+        }
+    }
+}
+
+fn flatten_luma_a_on_white(la: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(la.len() / 2);
+    for px in la.as_chunks::<2>().0 {
+        let a = u16::from(px[1]);
+        let inv = 255 - a;
+        let mixed = (u16::from(px[0]) * a + 255 * inv) / 255;
+        out.push(mixed as u8);
+    }
+    out
 }
 
 fn encode_format(
@@ -1196,29 +1910,45 @@ fn encode_format(
     format: ImageFormat,
     options: &OptimizeOptions,
     icc: Option<Vec<u8>>,
+    png_color_chunks: &[([u8; 4], Vec<u8>)],
 ) -> Result<Vec<u8>, Error> {
     match format {
         ImageFormat::Png => {
+            let is_gray = pixels.is_gray();
             let mut buf = Vec::new();
             let mut encoder = PngEncoder::new(&mut buf);
+            let mut wrote_icc = false;
             if let Some(icc) = icc {
-                let _ = encoder.set_icc_profile(icc);
+                if icc_compatible_with(&icc, is_gray) && encoder.set_icc_profile(icc).is_ok() {
+                    wrote_icc = true;
+                }
             }
             let (raw, color) = pixels.as_png_bytes();
             encoder.write_image(raw, width, height, color)?;
             drop(pixels);
+            if !wrote_icc && !png_color_chunks.is_empty() {
+                insert_png_chunks_after_ihdr(&mut buf, png_color_chunks);
+            }
             optimize_png_bytes(&buf, options)
         }
         ImageFormat::Jpeg => {
-            let rgba = pixels.into_rgba8();
-            let rgb = flatten_on_white(&rgba);
-            drop(rgba);
-            encode_jpeg_rgb(&rgb, width, height, options.jpeg_quality, icc)
+            if pixels.is_gray() {
+                let luma = pixels.into_luma8();
+                let icc = icc.filter(|b| icc_compatible_with(b, true));
+                encode_jpeg_luma(&luma, width, height, options.jpeg_quality, icc)
+            } else {
+                let rgba = pixels.into_rgba8();
+                let rgb = flatten_on_white(&rgba);
+                drop(rgba);
+                let icc = icc.filter(|b| icc_compatible_with(b, false));
+                encode_jpeg_rgb(&rgb, width, height, options.jpeg_quality, icc)
+            }
         }
         ImageFormat::Webp => {
             let rgba = pixels.into_rgba8();
             let bytes = encode_webp(&rgba, width, height, f32::from(options.webp_quality))?;
             drop(rgba);
+            let icc = icc.filter(|b| icc_compatible_with(b, false));
             Ok(match icc {
                 Some(icc) => embed_webp_icc(&bytes, &icc, width, height).unwrap_or(bytes),
                 None => bytes,
@@ -1291,9 +2021,28 @@ fn encode_jpeg_rgb(
     Ok(buf)
 }
 
+fn encode_jpeg_luma(
+    luma: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    icc: Option<Vec<u8>>,
+) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality.clamp(1, 100));
+    if let Some(icc) = icc {
+        let _ = encoder.set_icc_profile(icc);
+    }
+    encoder.write_image(luma, width, height, ExtendedColorType::L8)?;
+    Ok(buf)
+}
+
 fn encode_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec<u8>, Error> {
     if width == 0 || height == 0 || width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION {
-        return Err(Error::OutputTooLarge);
+        return Err(Error::FormatOutputTooLarge {
+            format: ImageFormat::Webp,
+            max_edge: WEBP_MAX_DIMENSION,
+        });
     }
     let expected = (width as usize)
         .checked_mul(height as usize)
@@ -1605,6 +2354,7 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
     let mut jfif_segments: Vec<Cow<'_, [u8]>> = Vec::new();
     let mut color_app_segments: Vec<&[u8]> = Vec::new();
     let mut table_frame_segments: Vec<&[u8]> = Vec::new();
+    let mut flushed_headers = false;
     let mut pos = 2;
     loop {
         // Fill bytes before a marker are allowed.
@@ -1614,27 +2364,92 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
         let (Some(&0xFF), Some(&marker)) = (bytes.get(pos), bytes.get(pos + 1)) else {
             return Err(Error::CorruptJpeg);
         };
-        if marker == 0xDA || marker == 0xD9 {
-            // Start of scan (or an empty image): emit header segments in Exif-compliant
-            // order (`SOI` -> `JFIF APP0` -> `Exif APP1` -> `ICC/Adobe` -> `DQT/SOF/DHT`),
-            // followed by the untouched entropy-coded scan data.
-            for segment in jfif_segments {
-                out.extend_from_slice(&segment);
+        if marker == 0xD9 {
+            if !flushed_headers {
+                for segment in jfif_segments.drain(..) {
+                    out.extend_from_slice(&segment);
+                }
+                if let Some(exif) = orientation.filter(|o| *o > 1).map(minimal_exif_segment) {
+                    out.extend_from_slice(&exif);
+                }
+                for segment in color_app_segments.drain(..) {
+                    out.extend_from_slice(segment);
+                }
+                for segment in table_frame_segments.drain(..) {
+                    out.extend_from_slice(segment);
+                }
             }
-            if let Some(exif) = orientation.filter(|o| *o > 1).map(minimal_exif_segment) {
-                out.extend_from_slice(&exif);
-            }
-            for segment in color_app_segments {
-                out.extend_from_slice(segment);
-            }
-            for segment in table_frame_segments {
-                out.extend_from_slice(segment);
-            }
-            out.extend_from_slice(&bytes[pos..]);
+            out.extend_from_slice(&[0xFF, 0xD9]);
             return Ok(out);
         }
+        if marker == 0xDA {
+            // Start of scan: flush header segments once in Exif-compliant order
+            // (`SOI` -> `JFIF APP0` -> `Exif APP1` -> `ICC/Adobe` -> `DQT/SOF/DHT`),
+            // copy this scan's SOS header and entropy-coded bytes, then continue
+            // filtering inter-scan markers in progressive JPEGs.
+            if !flushed_headers {
+                for segment in jfif_segments.drain(..) {
+                    out.extend_from_slice(&segment);
+                }
+                if let Some(exif) = orientation.filter(|o| *o > 1).map(minimal_exif_segment) {
+                    out.extend_from_slice(&exif);
+                }
+                for segment in color_app_segments.drain(..) {
+                    out.extend_from_slice(segment);
+                }
+                for segment in table_frame_segments.drain(..) {
+                    out.extend_from_slice(segment);
+                }
+                flushed_headers = true;
+            }
+            let len = bytes
+                .get(pos + 2..pos + 4)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+                .ok_or(Error::CorruptJpeg)?;
+            let sos_end = pos
+                .checked_add(2)
+                .and_then(|p| p.checked_add(len))
+                .ok_or(Error::CorruptJpeg)?;
+            if len < 2 || sos_end > bytes.len() {
+                return Err(Error::CorruptJpeg);
+            }
+            out.extend_from_slice(&bytes[pos..sos_end]);
+            let ecs_start = sos_end;
+            let mut scan = ecs_start;
+            let next_pos = loop {
+                let Some(rel) = bytes[scan..].iter().position(|&b| b == 0xFF) else {
+                    return Err(Error::CorruptJpeg);
+                };
+                let ff_pos = scan + rel;
+                if bytes.get(ff_pos + 1) == Some(&0x00) {
+                    // Byte-stuffed literal 0xFF inside entropy-coded data.
+                    scan = ff_pos + 2;
+                    continue;
+                }
+                let mut after_ff = ff_pos + 1;
+                while bytes.get(after_ff) == Some(&0xFF) {
+                    after_ff += 1;
+                }
+                let Some(&next_marker) = bytes.get(after_ff) else {
+                    return Err(Error::CorruptJpeg);
+                };
+                if (0xD0..=0xD7).contains(&next_marker) {
+                    // RST0..RST7 restart marker inside entropy-coded data.
+                    scan = after_ff + 1;
+                    continue;
+                }
+                out.extend_from_slice(&bytes[ecs_start..ff_pos]);
+                break after_ff - 1;
+            };
+            pos = next_pos;
+            continue;
+        }
         if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            table_frame_segments.push(&bytes[pos..pos + 2]);
+            if flushed_headers {
+                out.extend_from_slice(&bytes[pos..pos + 2]);
+            } else {
+                table_frame_segments.push(&bytes[pos..pos + 2]);
+            }
             pos += 2;
             continue;
         }
@@ -1653,7 +2468,11 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
         let data = &bytes[pos + 4..end];
         match marker {
             0xE0 => {
-                if strip == StripMode::Safe && data.starts_with(b"JFIF\0") && data.len() >= 14 {
+                if !flushed_headers
+                    && strip == StripMode::Safe
+                    && data.starts_with(b"JFIF\0")
+                    && data.len() >= 14
+                {
                     if data.len() == 14 && data[12] == 0 && data[13] == 0 {
                         jfif_segments.push(Cow::Borrowed(segment));
                     } else {
@@ -1667,25 +2486,39 @@ pub fn strip_jpeg_metadata(bytes: &[u8], strip: StripMode) -> Result<Vec<u8>, Er
                 }
             }
             0xE1 => {
-                if let Some(tiff) = data.strip_prefix(b"Exif\0\0") {
-                    if orientation.is_none() {
-                        orientation = Orientation::from_exif_chunk(tiff).map(|o| o.to_exif());
+                if !flushed_headers {
+                    if let Some(tiff) = data.strip_prefix(b"Exif\0\0") {
+                        if orientation.is_none() {
+                            orientation = Orientation::from_exif_chunk(tiff).map(|o| o.to_exif());
+                        }
                     }
                 }
             }
             0xE2 => {
                 if data.starts_with(b"ICC_PROFILE\0") {
-                    color_app_segments.push(segment);
+                    if flushed_headers {
+                        out.extend_from_slice(segment);
+                    } else {
+                        color_app_segments.push(segment);
+                    }
                 }
             }
             0xEE => {
                 if data.starts_with(b"Adobe") {
-                    color_app_segments.push(segment);
+                    if flushed_headers {
+                        out.extend_from_slice(segment);
+                    } else {
+                        color_app_segments.push(segment);
+                    }
                 }
             }
             0xE3..=0xED | 0xEF | 0xFE => {}
             _ => {
-                table_frame_segments.push(segment);
+                if flushed_headers {
+                    out.extend_from_slice(segment);
+                } else {
+                    table_frame_segments.push(segment);
+                }
             }
         }
         pos = end;
@@ -1717,7 +2550,155 @@ fn minimal_exif_segment(orientation: u8) -> Vec<u8> {
     segment
 }
 
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn extract_png_exif_orientation(bytes: &[u8]) -> Option<u8> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len)?;
+        let next = data_end.checked_add(4)?;
+        if next > bytes.len() {
+            return None;
+        }
+        if kind == b"eXIf" {
+            if let Some(orient) = extract_webp_exif_orientation(&bytes[data_start..data_end]) {
+                return Some(orient);
+            }
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        pos = next;
+    }
+    None
+}
+
+fn extract_png_color_chunks(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let mut out = Vec::new();
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return out;
+    }
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let mut kind = [0u8; 4];
+        kind.copy_from_slice(&bytes[pos + 4..pos + 8]);
+        let data_start = pos + 8;
+        let Some(data_end) = data_start.checked_add(len) else {
+            break;
+        };
+        let Some(next) = data_end.checked_add(4) else {
+            break;
+        };
+        if next > bytes.len() {
+            break;
+        }
+        if matches!(&kind, b"sRGB" | b"cICP" | b"gAMA" | b"cHRM") {
+            out.push((kind, bytes[data_start..data_end].to_vec()));
+        }
+        if &kind == b"IEND" {
+            break;
+        }
+        pos = next;
+    }
+    out
+}
+
+fn insert_png_chunks_after_ihdr(png: &mut Vec<u8>, chunks: &[([u8; 4], Vec<u8>)]) {
+    if chunks.is_empty() || !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.len() < 33 {
+        return;
+    }
+    let ihdr_len = u32::from_be_bytes([png[8], png[9], png[10], png[11]]) as usize;
+    let insert_at = 8usize
+        .saturating_add(4)
+        .saturating_add(4)
+        .saturating_add(ihdr_len)
+        .saturating_add(4);
+    if insert_at > png.len() {
+        return;
+    }
+    let mut encoded = Vec::new();
+    for (kind, data) in chunks {
+        let Ok(len) = u32::try_from(data.len()) else {
+            continue;
+        };
+        encoded.extend_from_slice(&len.to_be_bytes());
+        let crc_start = encoded.len();
+        encoded.extend_from_slice(kind);
+        encoded.extend_from_slice(data);
+        let crc = png_crc32(&encoded[crc_start..]);
+        encoded.extend_from_slice(&crc.to_be_bytes());
+    }
+    png.splice(insert_at..insert_at, encoded);
+}
+
+fn png_has_strippable_metadata(bytes: &[u8], strip: StripMode) -> bool {
+    if strip == StripMode::None || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut pos = 8usize;
+    let mut exif_count = 0usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let Some(data_end) = data_start.checked_add(len) else {
+            break;
+        };
+        let Some(next) = data_end.checked_add(4) else {
+            break;
+        };
+        if next > bytes.len() {
+            break;
+        }
+        let kept = match kind {
+            b"IHDR" | b"PLTE" | b"IDAT" | b"IEND" | b"tRNS" | b"iCCP" | b"sRGB" | b"cICP"
+            | b"gAMA" | b"cHRM" | b"acTL" | b"fcTL" | b"fdAT" | b"pHYs" => true,
+            b"bKGD" | b"sBIT" | b"hIST" | b"sPLT" => strip == StripMode::Safe,
+            b"eXIf" => {
+                exif_count += 1;
+                let data = &bytes[data_start..data_end];
+                let minimal = extract_webp_exif_orientation(data).map(minimal_exif_tiff);
+                exif_count == 1 && minimal.as_deref() == Some(data)
+            }
+            _ => false,
+        };
+        if !kept {
+            return true;
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        pos = next;
+    }
+    false
+}
+
 pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<u8>, Error> {
+    let preserved_orientation = if options.strip != StripMode::None {
+        extract_png_exif_orientation(data)
+    } else {
+        None
+    };
     let mut oxipng_opts = oxipng::Options::from_preset(options.compression_level.clamp(1, 6));
     oxipng_opts.optimize_alpha = options.optimize_alpha;
     oxipng_opts.fix_errors = false;
@@ -1745,7 +2726,11 @@ pub fn optimize_png_bytes(data: &[u8], options: &OptimizeOptions) -> Result<Vec<
     if options.zopfli {
         oxipng_opts.deflater = oxipng::Deflater::Zopfli(oxipng::ZopfliOptions::default());
     }
-    Ok(oxipng::optimize_from_memory(data, &oxipng_opts)?)
+    let mut optimized = oxipng::optimize_from_memory(data, &oxipng_opts)?;
+    if let Some(orient) = preserved_orientation {
+        insert_png_chunks_after_ihdr(&mut optimized, &[(*b"eXIf", minimal_exif_tiff(orient))]);
+    }
+    Ok(optimized)
 }
 
 fn validate_output_size(width: u32, height: u32) -> Result<(), Error> {
@@ -1769,13 +2754,21 @@ fn resize_pixels(
 ) -> Result<Pixels, Error> {
     type Wrap = fn(Vec<u8>) -> Pixels;
     let (pixel_type, wrap): (PixelType, Wrap) = match &src {
+        Pixels::Luma8(_) => (PixelType::U8, Pixels::Luma8),
+        Pixels::LumaA8(_) => (PixelType::U8x2, Pixels::LumaA8),
+        Pixels::Luma16U16(_) | Pixels::Luma16Bytes(_) => (PixelType::U16, Pixels::Luma16Bytes),
+        Pixels::LumaA16U16(_) | Pixels::LumaA16Bytes(_) => (PixelType::U16x2, Pixels::LumaA16Bytes),
         Pixels::Rgba8(_) => (PixelType::U8x4, Pixels::Rgba8),
         Pixels::Rgba16U16(_) | Pixels::Rgba16Bytes(_) => (PixelType::U16x4, Pixels::Rgba16Bytes),
     };
     let raw_bytes: &[u8] = match &src {
-        Pixels::Rgba8(data) => data.as_slice(),
-        Pixels::Rgba16U16(data) => EncodableLayout::as_bytes(data.as_slice()),
-        Pixels::Rgba16Bytes(data) => data.as_slice(),
+        Pixels::Luma8(data) | Pixels::LumaA8(data) | Pixels::Rgba8(data) => data.as_slice(),
+        Pixels::Luma16U16(data) | Pixels::LumaA16U16(data) | Pixels::Rgba16U16(data) => {
+            EncodableLayout::as_bytes(data.as_slice())
+        }
+        Pixels::Luma16Bytes(data) | Pixels::LumaA16Bytes(data) | Pixels::Rgba16Bytes(data) => {
+            data.as_slice()
+        }
     };
     let src_image = ImageRef::new(width, height, raw_bytes, pixel_type)
         .map_err(|err| Error::Resize(format!("{err:?}")))?;
@@ -1796,9 +2789,20 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
         return true;
     }
     if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
-        return case_normalized(ca) == case_normalized(cb);
+        return ca == cb;
     }
-    path_key(a) == path_key(b)
+    let ra = resolve_path_for_key(a);
+    let rb = resolve_path_for_key(b);
+    if ra == rb {
+        return true;
+    }
+    // If one side exists on disk and the other does not, their canonical forms
+    // already reflect the host filesystem's case/normalization rules; only apply
+    // conservative case folding when neither resolved path exists on disk.
+    if ra.exists() || rb.exists() {
+        return false;
+    }
+    case_normalized(ra) == case_normalized(rb)
 }
 
 /// Write `bytes` to `dest` by creating a sibling temp file and renaming it.
@@ -1812,6 +2816,15 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// The no-replace check happens at rename time, so a file that appeared
 /// after the job started is not clobbered either.
 pub fn atomic_write_mode(dest: &Path, bytes: &[u8], replace: bool) -> Result<(), Error> {
+    atomic_write_checked(dest, bytes, replace, || Ok(()))
+}
+
+fn atomic_write_checked(
+    dest: &Path,
+    bytes: &[u8],
+    replace: bool,
+    verify: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -1827,8 +2840,9 @@ pub fn atomic_write_mode(dest: &Path, bytes: &[u8], replace: bool) -> Result<(),
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     if replace {
-        persist_temp(tmp, dest)
+        persist_temp(tmp, dest, verify)
     } else {
+        verify()?;
         match tmp.persist_noclobber(dest) {
             Ok(_) => Ok(()),
             Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1843,7 +2857,11 @@ pub fn atomic_write_mode(dest: &Path, bytes: &[u8], replace: bool) -> Result<(),
 /// `PermissionDenied` while another writer (or antivirus / indexer) still
 /// holds the destination. Retrying keeps the replace atomic; POSIX rename
 /// replaces unconditionally, so it stays on the single-attempt path.
-fn persist_temp(tmp: tempfile::NamedTempFile, dest: &Path) -> Result<(), Error> {
+fn persist_temp(
+    tmp: tempfile::NamedTempFile,
+    dest: &Path,
+    verify: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
     #[cfg(windows)]
     {
         use std::io::ErrorKind;
@@ -1851,6 +2869,7 @@ fn persist_temp(tmp: tempfile::NamedTempFile, dest: &Path) -> Result<(), Error> 
 
         let mut tmp = tmp;
         for attempt in 0..20 {
+            verify()?;
             match tmp.persist(dest) {
                 Ok(_) => return Ok(()),
                 Err(err) if err.error.kind() == ErrorKind::PermissionDenied && attempt < 19 => {
@@ -1864,6 +2883,7 @@ fn persist_temp(tmp: tempfile::NamedTempFile, dest: &Path) -> Result<(), Error> 
     }
     #[cfg(not(windows))]
     {
+        verify()?;
         tmp.persist(dest).map_err(|err| Error::Io(err.error))?;
         Ok(())
     }
@@ -1875,6 +2895,39 @@ mod tests {
     use crate::StripMode;
     use image::{ExtendedColorType, ImageEncoder};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn shared_session_resolves_each_protected_source_once_and_stops_on_cancel() {
+        let paths: Arc<[PathBuf]> = (0..1000)
+            .map(|i| PathBuf::from(format!("{i}.png")))
+            .collect();
+        let items: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let mut item = BatchItem::new(i as u64, path.clone());
+                item.protected_sources = paths.clone();
+                item
+            })
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let mut calls = 0;
+        let keys = protected_source_keys(&items, &cancel, |path| {
+            calls += 1;
+            path.to_owned()
+        })
+        .unwrap();
+        assert_eq!(keys.len(), 1000);
+        assert_eq!(calls, 1000);
+        let mut calls = 0;
+        assert!(protected_source_keys(&items, &cancel, |path| {
+            calls += 1;
+            cancel.store(true, Ordering::Relaxed);
+            path.to_owned()
+        })
+        .is_none());
+        assert_eq!(calls, 1);
+    }
 
     fn scratch_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

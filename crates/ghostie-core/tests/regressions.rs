@@ -56,15 +56,28 @@ fn retained_original_reports_actual_dimensions() {
         &input,
         &OptimizeOptions {
             resize_width: 1024,
-            resize_height: 1024,
+            resize_height: 0,
             ..Default::default()
         },
         &|_| {},
     )
     .unwrap();
-    // "Shrink only" (the default) ignores the enlarging resize.
+    // "Shrink only" (the default) ignores a single-side enlarging resize.
     assert_ne!(result.action, OutcomeAction::Resized);
     assert_eq!((result.width, result.height), (2, 2));
+    // Exact two-side dimensions that would enlarge report a shrink-only conflict.
+    let conflict = optimize_file(
+        &input,
+        &OptimizeOptions {
+            resize_width: 1024,
+            resize_height: 1024,
+            replace_existing: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(conflict, Error::ResizeShrinkOnlyConflict { .. }));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -404,8 +417,9 @@ fn existing_target_is_not_overwritten_by_default() {
     let err = optimize_file(&input, &options, &|_| {}).unwrap_err();
     assert!(matches!(err, Error::TargetExists(_)));
     assert_eq!(fs::read(&target).unwrap(), b"someone else's file");
-    // The row's own earlier output may be replaced.
-    optimize_file_with(&input, &options, Some(&target), &|_| {}).unwrap();
+    // The row's own earlier output may be replaced only while unchanged on disk.
+    let fp = OutputFingerprint::capture(&target, b"someone else's file").unwrap();
+    optimize_file_with(&input, &options, Some(&fp), &|_| {}).unwrap();
     assert!(fs::read(&target).unwrap().starts_with(b"\x89PNG"));
     // So may anything, once the user opts in.
     fs::write(&target, b"again").unwrap();
@@ -1588,7 +1602,18 @@ fn webp_oversized_edge_returns_error_without_panicking_batch() {
         ..Default::default()
     };
     let err = optimize_file(&wide_path, &opts, &|_| {}).unwrap_err();
-    assert!(matches!(err, Error::OutputTooLarge), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::FormatOutputTooLarge {
+                format: ImageFormat::Webp,
+                max_edge: WEBP_MAX_DIMENSION
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(err.localized_message(Locale::ZhCn).contains("16,383"));
+    assert!(err.localized_message(Locale::En).contains("16,383"));
     assert!(!dir.join("wide-min.webp").exists());
 
     // In a batch, the oversized WebP fails cleanly while sibling items succeed.
@@ -2108,4 +2133,859 @@ fn paths_equal_handles_symlinks_nonexistent_leaves_and_platform_case() {
     }
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+// === Audit 36e2c15 regression tests (01-24, 29, 32) ===
+
+fn make_png_with_chunk(base_png: &[u8], kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    let mut out = base_png.to_vec();
+    let ihdr_len = u32::from_be_bytes([out[8], out[9], out[10], out[11]]) as usize;
+    let insert_at = 8 + 4 + 4 + ihdr_len + 4;
+    let mut chunk = Vec::with_capacity(12 + data.len());
+    chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    chunk.extend_from_slice(kind);
+    chunk.extend_from_slice(data);
+    let crc = crc32(&chunk[4..]);
+    chunk.extend_from_slice(&crc.to_be_bytes());
+    out.splice(insert_at..insert_at, chunk);
+    out
+}
+
+fn minimal_tiff_orientation_with_padding(orientation: u8, extra_zeros: usize) -> Vec<u8> {
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&u16::from(orientation).to_le_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend(std::iter::repeat_n(0u8, extra_zeros));
+    tiff
+}
+
+fn webp_with_chunks(
+    width: u32,
+    height: u32,
+    extra_chunks: &[(&[u8; 4], &[u8])],
+    flags: u8,
+) -> Vec<u8> {
+    let rgba = vec![180u8; (width * height * 4) as usize];
+    let raw = webp::Encoder::from_rgba(&rgba, width, height)
+        .encode_simple(false, 80.0)
+        .unwrap()
+        .to_vec();
+    let vp8_payload = &raw[12..];
+    let mut body = Vec::new();
+    let push_chunk = |dst: &mut Vec<u8>, fourcc: &[u8; 4], data: &[u8]| {
+        dst.extend_from_slice(fourcc);
+        dst.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        dst.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            dst.push(0);
+        }
+    };
+    let mut vp8x = [0u8; 10];
+    vp8x[0] = flags;
+    let w = (width - 1).to_le_bytes();
+    let h = (height - 1).to_le_bytes();
+    vp8x[4..7].copy_from_slice(&w[..3]);
+    vp8x[7..10].copy_from_slice(&h[..3]);
+    push_chunk(&mut body, b"VP8X", &vp8x);
+    body.extend_from_slice(vp8_payload);
+    for &(fourcc, data) in extra_chunks {
+        push_chunk(&mut body, fourcc, data);
+    }
+    let mut out = Vec::with_capacity(12 + body.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(&body);
+    out
+}
+
+#[test]
+fn audit_01_uncreated_parent_dotdot_preflight_and_symlink_control() {
+    let dir = scratch("audit-01");
+    let input = dir.join("test.png");
+    let other_dir = dir.join("other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_input = other_dir.join("a.png");
+    let bytes = encode_png_rgba(16, 16, &[128; 16 * 16 * 4]).unwrap();
+    fs::write(&input, &bytes).unwrap();
+    fs::write(&other_input, &bytes).unwrap();
+
+    let opts = OptimizeOptions {
+        save_mode: SaveMode::Custom,
+        custom_directory: dir.join("uncreated/..").to_string_lossy().into_owned(),
+        add_suffix: false,
+        add_subfolder: false,
+        replace_existing: false,
+        resize_width: 8,
+        threads: ThreadSetting::Fixed(1),
+        ..Default::default()
+    };
+    let items = vec![
+        BatchItem::new(1, other_input),
+        BatchItem::new(2, input.clone()),
+    ];
+    assert!(
+        batch_overwrites_originals(&items, &opts),
+        "preflight must detect overwrite through uncreated/.."
+    );
+
+    // Even if executed without overwrite confirmation, item 2 must abort and preserve source.
+    let (tx, rx) = mpsc::channel();
+    run_batch(items, opts, Arc::new(AtomicBool::new(false)), tx);
+    let events: Vec<_> = rx.iter().collect();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, JobEvent::Failed { id: 2, .. })));
+    assert_eq!(fs::read(&input).unwrap(), bytes);
+
+    // Symlink directory control: `dir/link/..` resolves to the symlink target's parent, NOT `dir`.
+    #[cfg(unix)]
+    {
+        let external = scratch("audit-01-ext");
+        let sub = external.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&sub, &link).unwrap();
+        let sym_opts = OptimizeOptions {
+            save_mode: SaveMode::Custom,
+            custom_directory: link.join("..").to_string_lossy().into_owned(),
+            add_suffix: false,
+            add_subfolder: false,
+            ..Default::default()
+        };
+        assert!(
+            !input_overwrites_source(&input, &sym_opts),
+            "symlink/.. resolves to external parent, not source directory"
+        );
+        fs::remove_dir_all(external).unwrap();
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_02_retry_batch_protects_sibling_sources() {
+    let dir = scratch("audit-02");
+    let a = dir.join("a.png");
+    let a_min = dir.join("a-min.png");
+    let small = encode_png_rgba(2, 2, &[255; 16]).unwrap();
+    let big = encode_png_rgba(4, 4, &[100; 64]).unwrap();
+    fs::write(&a, &small).unwrap();
+    fs::write(&a_min, &big).unwrap();
+
+    let opts = OptimizeOptions {
+        add_suffix: true,
+        replace_existing: true,
+        ..Default::default()
+    };
+    let mut retry_item = BatchItem::new(1, a);
+    retry_item.protected_sources = Arc::from([retry_item.path.clone(), a_min.clone()]);
+    let (tx, rx) = mpsc::channel();
+    run_batch(vec![retry_item], opts, Arc::new(AtomicBool::new(false)), tx);
+    let events: Vec<_> = rx.iter().collect();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, JobEvent::Failed { id: 1, .. })));
+    assert_eq!(fs::read(&a_min).unwrap(), big);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_03_reprocess_protects_external_edit_and_replacement_but_allows_unchanged() {
+    let dir = scratch("audit-03");
+    let input = dir.join("photo.png");
+    let bytes = encode_png_rgba(8, 8, &[200; 8 * 8 * 4]).unwrap();
+    fs::write(&input, &bytes).unwrap();
+    let opts = OptimizeOptions {
+        add_suffix: true,
+        replace_existing: false,
+        ..Default::default()
+    };
+
+    let first = optimize_file(&input, &opts, &|_| {}).unwrap();
+    let fp = first.output_fingerprint.expect("fingerprint recorded");
+
+    // 1) Unchanged previous output may be reprocessed.
+    let second = optimize_file_with(&input, &opts, Some(&fp), &|_| {}).unwrap();
+    let fp2 = second.output_fingerprint.expect("second fingerprint");
+
+    // 2) External replacement with a new file is protected.
+    let replaced = encode_png_rgba(4, 4, &[10; 64]).unwrap();
+    fs::write(&second.output, &replaced).unwrap();
+    let err = optimize_file_with(&input, &opts, Some(&fp2), &|_| {}).unwrap_err();
+    assert!(matches!(err, Error::TargetExists(_)));
+    assert_eq!(fs::read(&second.output).unwrap(), replaced);
+
+    // 3) External in-place edit preserving length and mtime is still caught by content hash.
+    let mut edited = fs::read(&second.output).unwrap();
+    let fp_before_edit = OutputFingerprint::capture(&second.output, &edited).unwrap();
+    let mtime =
+        filetime::FileTime::from_last_modification_time(&fs::metadata(&second.output).unwrap());
+    edited[0] ^= 0xFF;
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .open(&second.output)
+            .unwrap();
+        f.write_all(&edited).unwrap();
+    }
+    let _ = filetime::set_file_mtime(&second.output, mtime);
+    let err2 = optimize_file_with(&input, &opts, Some(&fp_before_edit), &|_| {}).unwrap_err();
+    assert!(matches!(err2, Error::TargetExists(_)));
+    assert_eq!(fs::read(&second.output).unwrap(), edited);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_04_unicode_and_sigma_case_collisions_respect_host_filesystem() {
+    for (label, one, two) in [
+        ("nfd", "caf\u{00e9}", "cafe\u{0301}"),
+        ("sigma", "A\u{03A3}", "a\u{03C3}"),
+    ] {
+        let dir = scratch(&format!("audit-04-{label}"));
+        let d1 = dir.join("one");
+        let d2 = dir.join("two");
+        let out = dir.join("out");
+        fs::create_dir_all(&d1).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let a = d1.join(format!("{one}.png"));
+        let b = d2.join(format!("{two}.png"));
+        fs::write(&a, encode_png_rgba(8, 8, &[200; 256]).unwrap()).unwrap();
+        fs::write(&b, encode_png_rgba(4, 4, &[100; 64]).unwrap()).unwrap();
+
+        // Check whether the host filesystem actually considers these two names equivalent.
+        let probe_dir = dir.join("fs-check");
+        fs::create_dir_all(&probe_dir).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(probe_dir.join(format!("{one}-min.png")))
+            .unwrap();
+        let fs_collides = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(probe_dir.join(format!("{two}-min.png")))
+            .is_err();
+
+        let opts = OptimizeOptions {
+            save_mode: SaveMode::Custom,
+            custom_directory: out.to_string_lossy().into_owned(),
+            replace_existing: true,
+            threads: ThreadSetting::Fixed(1),
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        run_batch(
+            vec![BatchItem::new(1, a), BatchItem::new(2, b)],
+            opts,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        );
+        let events: Vec<_> = rx.iter().collect();
+        let finished = events
+            .iter()
+            .filter(|e| matches!(e, JobEvent::Finished { .. }))
+            .count();
+        let failed = events
+            .iter()
+            .filter(|e| matches!(e, JobEvent::Failed { .. }))
+            .count();
+        let files_written = fs::read_dir(&out).unwrap().count();
+        if fs_collides {
+            assert_eq!(finished, 0, "colliding names on host FS must not finish");
+            assert_eq!(failed, 2, "both colliding items must fail with conflict");
+            assert_eq!(files_written, 0);
+        } else {
+            assert_eq!(finished, 2, "distinct names on host FS must both succeed");
+            assert_eq!(files_written, 2);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn audit_05_sanitized_dotdot_subfolder_is_rejected() {
+    let dir = scratch("audit-05");
+    let work = dir.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let input = work.join("test.png");
+    let bytes = encode_png_rgba(4, 4, &[128; 64]).unwrap();
+    fs::write(&input, &bytes).unwrap();
+
+    assert_eq!(safe_subfolder(". .. ."), None);
+    let opts = OptimizeOptions {
+        add_subfolder: true,
+        subfolder_name: ". .. .".into(),
+        add_suffix: false,
+        ..Default::default()
+    };
+    let err = optimize_file(&input, &opts, &|_| {}).unwrap_err();
+    assert!(matches!(err, Error::InvalidSubfolder));
+    assert!(!dir.join("test.png").exists());
+    assert_eq!(fs::read(&input).unwrap(), bytes);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_06_custom_dir_trailing_space_is_preserved() {
+    let dir = scratch("audit-06");
+    let input = dir.join("pic.png");
+    let spaced = dir.join("custom ");
+    fs::create_dir_all(&spaced).unwrap();
+    fs::write(&input, png(42)).unwrap();
+
+    let opts = OptimizeOptions {
+        save_mode: SaveMode::Custom,
+        custom_directory: spaced.to_string_lossy().into_owned(),
+        add_suffix: true,
+        ..Default::default()
+    };
+    let out = optimize_file(&input, &opts, &|_| {}).unwrap();
+    assert_eq!(out.output, spaced.join("pic-min.png"));
+    assert!(spaced.join("pic-min.png").exists());
+    assert!(!dir.join("custom").exists());
+    assert_eq!(paste_directory(&opts), spaced);
+    let filter = ScanFilter::from_options(&opts);
+    assert_eq!(filter.skip_dir, Some(fs::canonicalize(&spaced).unwrap()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_07_unreadable_config_is_not_overwritten_and_missing_still_saves() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = scratch("audit-07");
+    let missing = dir.join("fresh.json");
+    let fresh = load_config_from(&missing);
+    assert!(fresh.load_error.is_none());
+    save_config_to(&fresh, &missing).unwrap();
+    assert!(missing.exists());
+
+    let path = dir.join("config.json");
+    let mut orig = AppConfig::fresh();
+    orig.presets[1].name = "my custom settings".into();
+    save_config_to(&orig, &path).unwrap();
+    let orig_bytes = fs::read(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+
+    let mut loaded = load_config_from(&path);
+    assert!(loaded.load_error.is_some());
+    loaded.theme = ThemePreference::Dark;
+    let err = save_config_to(&loaded, &path).unwrap_err();
+    assert!(matches!(err, Error::ConfigReadOnly(_)));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), orig_bytes);
+    let recovered = load_config_from(&path);
+    assert_eq!(recovered.presets[1].name, "my custom settings");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_08_future_config_is_read_only_even_with_incompatible_fields() {
+    let dir = scratch("audit-08");
+    let path = dir.join("config.json");
+    let first = r#"{"version":2,"theme":"system","active_preset_id":"default","future_top":10,"presets":[{"id":"default","name":"Balanced","builtin":true,"future_preset":12,"options":{"compression_level":7,"future_option":123}}]}"#;
+    for raw in [first, first, r#"{"version":2,"theme":{"new":true}}"#] {
+        fs::write(&path, raw).unwrap();
+        let mut config = load_config_from(&path);
+        config.theme = ThemePreference::Dark;
+        assert!(matches!(
+            save_config_to(&config, &path),
+            Err(Error::ConfigReadOnly(_))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        assert_eq!(
+            fs::read_to_string(path.with_extension("json.v2.bak")).unwrap(),
+            first
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_09_keep_original_if_bigger_never_keeps_stripped_metadata() {
+    let dir = scratch("audit-09");
+    let webp_in = dir.join("source.webp");
+    let xmp = b"<x:xmpmeta>secret1234</x:xmpmeta>";
+    let webp_bytes = webp_with_chunks(16, 16, &[(b"XMP ", xmp)], 0x04);
+    fs::write(&webp_in, &webp_bytes).unwrap();
+
+    for keep in [true, false] {
+        let opts = OptimizeOptions {
+            output_format: OutputFormat::Webp,
+            webp_quality: 100,
+            strip: StripMode::All,
+            keep_original_if_bigger: keep,
+            add_suffix: true,
+            suffix: format!("-{keep}"),
+            ..Default::default()
+        };
+        let out = optimize_file(&webp_in, &opts, &|_| {}).unwrap();
+        let out_bytes = fs::read(&out.output).unwrap();
+        assert!(
+            !out_bytes.windows(10).any(|w| w == b"secret1234"),
+            "WebP XMP leaked when keep_original_if_bigger={keep}"
+        );
+    }
+
+    let jpg_in = dir.join("sample.jpg");
+    let mut jpg = Vec::new();
+    let rgb = vec![120u8; 32 * 32 * 3];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 60)
+        .encode(&rgb, 32, 32, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    jpg.splice(2..2, b"\xFF\xFE\x00\x0Csecret1234".iter().copied());
+    fs::write(&jpg_in, &jpg).unwrap();
+    let opts = OptimizeOptions {
+        output_format: OutputFormat::Jpeg,
+        jpeg_quality: 98,
+        strip: StripMode::All,
+        keep_original_if_bigger: true,
+        add_suffix: true,
+        ..Default::default()
+    };
+    let out = optimize_file(&jpg_in, &opts, &|_| {}).unwrap();
+    let out_bytes = fs::read(&out.output).unwrap();
+    assert!(!out_bytes.windows(10).any(|w| w == b"secret1234"));
+    assert!(out_bytes.len() < jpg.len());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_10_progressive_jpeg_inter_scan_com_is_stripped() {
+    // Construct a minimal valid two-scan synthetic JPEG byte structure with a COM segment
+    // between scan 1 and scan 2 to verify multi-scan parsing.
+    let mut base = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut base, 85)
+        .encode(&[100u8; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    // Locate EOI (0xFF 0xD9) and insert an inter-scan COM + second minimal SOS before EOI.
+    let eoi_pos = base.len() - 2;
+    assert_eq!(&base[eoi_pos..], &[0xFF, 0xD9]);
+    let mut multi = base[..eoi_pos].to_vec();
+    multi.extend_from_slice(b"\xFF\xFE\x00\x09keepme!");
+    // Second SOS header (length 8, 1 component) + dummy entropy byte + EOI.
+    multi.extend_from_slice(&[
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7F,
+    ]);
+    multi.extend_from_slice(&[0xFF, 0xD9]);
+
+    for mode in [StripMode::Safe, StripMode::All] {
+        let stripped = strip_jpeg_metadata(&multi, mode).unwrap();
+        assert!(
+            !stripped.windows(7).any(|w| w == b"keepme!"),
+            "inter-scan COM survived {mode:?}"
+        );
+        assert!(stripped.ends_with(&[0xFF, 0xD9]));
+    }
+}
+
+#[test]
+fn audit_11_png_strip_preserves_exif_orientation_and_dimensions() {
+    use image::ImageDecoder;
+    let dir = scratch("audit-11");
+    let input = dir.join("oriented.png");
+    let base = encode_png_rgba(16, 8, &[200; 16 * 8 * 4]).unwrap();
+    let exif = minimal_tiff_orientation_with_padding(6, 128);
+    let oriented = make_png_with_chunk(&base, b"eXIf", &exif);
+    fs::write(&input, &oriented).unwrap();
+
+    for mode in [StripMode::Safe, StripMode::All] {
+        let opts = OptimizeOptions {
+            strip: mode,
+            add_suffix: true,
+            suffix: format!("-{mode:?}"),
+            keep_original_if_bigger: false,
+            ..Default::default()
+        };
+        let out = optimize_file(&input, &opts, &|_| {}).unwrap();
+        assert_eq!((out.width, out.height), (8, 16));
+        let mut dec = image::ImageReader::open(&out.output)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(
+            dec.orientation().unwrap(),
+            image::metadata::Orientation::Rotate90
+        );
+        // Bulky private padding must have been stripped.
+        assert!(fs::read(&out.output).unwrap().len() < oriented.len());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_12_webp_raw_and_prefixed_exif_orientation_match() {
+    let dir = scratch("audit-12");
+    let raw_tiff = minimal_tiff_orientation_with_padding(6, 0);
+    let mut prefixed = b"Exif\0\0".to_vec();
+    prefixed.extend_from_slice(&raw_tiff);
+
+    let raw_path = dir.join("raw.webp");
+    let pref_path = dir.join("prefix.webp");
+    fs::write(
+        &raw_path,
+        webp_with_chunks(16, 8, &[(b"EXIF", &raw_tiff)], 0x08),
+    )
+    .unwrap();
+    fs::write(
+        &pref_path,
+        webp_with_chunks(16, 8, &[(b"EXIF", &prefixed)], 0x08),
+    )
+    .unwrap();
+
+    assert_eq!(
+        (
+            probe_header(&raw_path).width,
+            probe_header(&raw_path).height
+        ),
+        (Some(8), Some(16))
+    );
+    assert_eq!(
+        (
+            probe_header(&pref_path).width,
+            probe_header(&pref_path).height
+        ),
+        (Some(8), Some(16))
+    );
+
+    let opts = OptimizeOptions {
+        output_format: OutputFormat::Png,
+        resize_width: 4,
+        add_suffix: true,
+        ..Default::default()
+    };
+    let r1 = optimize_file(&raw_path, &opts, &|_| {}).unwrap();
+    let r2 = optimize_file(&pref_path, &opts, &|_| {}).unwrap();
+    assert_eq!((r1.width, r1.height), (4, 8));
+    assert_eq!((r2.width, r2.height), (4, 8));
+    assert_eq!(image::image_dimensions(&r1.output).unwrap(), (4, 8));
+    assert_eq!(image::image_dimensions(&r2.output).unwrap(), (4, 8));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_13_png_resize_preserves_gama_and_chrm_chunks() {
+    let dir = scratch("audit-13");
+    let input = dir.join("linear.png");
+    let base = encode_png_rgba(16, 16, &[128, 96, 64, 255].repeat(256)).unwrap();
+    let with_gama = make_png_with_chunk(&base, b"gAMA", &100_000u32.to_be_bytes());
+    let chrm = [31270u32, 32900, 64000, 33000, 30000, 60000, 15000, 6000]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect::<Vec<_>>();
+    let linear = make_png_with_chunk(&with_gama, b"cHRM", &chrm);
+    fs::write(&input, &linear).unwrap();
+
+    let opts = OptimizeOptions {
+        output_format: OutputFormat::Png,
+        resize_width: 4,
+        add_suffix: true,
+        ..Default::default()
+    };
+    let out = optimize_file(&input, &opts, &|_| {}).unwrap();
+    let bytes = fs::read(&out.output).unwrap();
+    assert!(
+        bytes.windows(4).any(|w| w == b"gAMA"),
+        "gAMA chunk must survive resize"
+    );
+    assert!(
+        bytes.windows(4).any(|w| w == b"cHRM"),
+        "cHRM chunk must survive resize"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_14_grayscale_png_with_gray_icc_stays_grayscale_after_resize() {
+    use image::ImageDecoder;
+    let dir = scratch("audit-14");
+    let input = dir.join("grayicc.png");
+    let mut gray_icc = vec![0u8; 128];
+    gray_icc[16..20].copy_from_slice(b"GRAY");
+    let mut src = Vec::new();
+    {
+        use image::ImageEncoder;
+        let mut enc = image::codecs::png::PngEncoder::new(&mut src);
+        enc.set_icc_profile(gray_icc.clone()).unwrap();
+        enc.write_image(&[128u8; 16 * 16], 16, 16, image::ExtendedColorType::L8)
+            .unwrap();
+    }
+    fs::write(&input, &src).unwrap();
+
+    let opts = OptimizeOptions {
+        output_format: OutputFormat::Png,
+        resize_width: 4,
+        add_suffix: true,
+        ..Default::default()
+    };
+    let out = optimize_file(&input, &opts, &|_| {}).unwrap();
+    let mut dec = image::ImageReader::open(&out.output)
+        .unwrap()
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    assert_eq!(dec.color_type(), image::ColorType::L8);
+    assert_eq!(
+        dec.icc_profile().unwrap().as_deref(),
+        Some(gray_icc.as_slice())
+    );
+
+    // Converting to WebP (RGB-only) must NOT embed an incompatible GRAY ICC profile.
+    let webp_out = optimize_file(
+        &input,
+        &OptimizeOptions {
+            output_format: OutputFormat::Webp,
+            resize_width: 4,
+            add_suffix: true,
+            ..Default::default()
+        },
+        &|_| {},
+    )
+    .unwrap();
+    let mut wdec = image::ImageReader::open(&webp_out.output)
+        .unwrap()
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    assert!(wdec.icc_profile().unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_16_17_18_clipboard_rejects_animation_orients_and_keeps_16bit() {
+    // 16: animated GIF rejected
+    let mut gif = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
+        let frames = [255u8, 0].map(|v| {
+            image::Frame::new(image::RgbaImage::from_pixel(
+                4,
+                4,
+                image::Rgba([v, v, v, 255]),
+            ))
+        });
+        enc.encode_frames(frames).unwrap();
+    }
+    assert!(matches!(
+        decode_clipboard_to_png(&gif),
+        Err(Error::Animated)
+    ));
+
+    // 17: rotated JPEG (16x8, orientation 6) -> oriented 8x16 PNG
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .encode(&[128u8; 16 * 8 * 3], 16, 8, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut app1_data = b"Exif\0\0".to_vec();
+    app1_data.extend_from_slice(&minimal_tiff_orientation_with_padding(6, 0));
+    let mut seg = vec![0xFF, 0xE1];
+    seg.extend_from_slice(&((app1_data.len() + 2) as u16).to_be_bytes());
+    seg.extend_from_slice(&app1_data);
+    jpeg.splice(2..2, seg);
+    let pasted_jpg_png = decode_clipboard_to_png(&jpeg).unwrap();
+    let decoded_jpg = image::load_from_memory(&pasted_jpg_png).unwrap();
+    assert_eq!((decoded_jpg.width(), decoded_jpg.height()), (8, 16));
+
+    // 18: 16-bit PNG preserves exact 16-bit sample values
+    let mut deep_png = Vec::new();
+    let img16 = image::ImageBuffer::<image::Rgba<u16>, _>::from_pixel(
+        4,
+        4,
+        image::Rgba([12345, 2, 3, 65535]),
+    );
+    img16
+        .write_to(
+            &mut std::io::Cursor::new(&mut deep_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let pasted_deep = decode_clipboard_to_png(&deep_png).unwrap();
+    let back = image::load_from_memory(&pasted_deep).unwrap().to_rgba16();
+    assert_eq!(*back.get_pixel(0, 0), image::Rgba([12345, 2, 3, 65535]));
+}
+
+#[test]
+fn audit_19_exact_resize_shrink_only_conflict_reports_error_while_sibling_continues() {
+    let dir = scratch("audit-19");
+    let wide = dir.join("wide.png");
+    let big = dir.join("big.png");
+    fs::write(
+        &wide,
+        encode_png_rgba(256, 128, &[128; 256 * 128 * 4]).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &big,
+        encode_png_rgba(256, 256, &[128; 256 * 256 * 4]).unwrap(),
+    )
+    .unwrap();
+
+    let opts = OptimizeOptions {
+        resize_width: 128,
+        resize_height: 256,
+        shrink_only: true,
+        add_suffix: true,
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    run_batch(
+        vec![BatchItem::new(1, wide), BatchItem::new(2, big)],
+        opts,
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    let events: Vec<_> = rx.iter().collect();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, JobEvent::Failed { id: 1, .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        JobEvent::Finished {
+            id: 2,
+            outcome: OptimizeOutcome {
+                width: 128,
+                height: 256,
+                ..
+            }
+        }
+    )));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_24_custom_dir_same_as_source_skips_suffixed_outputs_on_rescan() {
+    let dir = scratch("audit-24");
+    fs::write(dir.join("test.png"), png(10)).unwrap();
+    fs::write(dir.join("test-min.png"), png(10)).unwrap();
+    let opts = OptimizeOptions {
+        save_mode: SaveMode::Custom,
+        custom_directory: dir.to_string_lossy().into_owned(),
+        add_subfolder: false,
+        add_suffix: true,
+        suffix: "-min".into(),
+        ..Default::default()
+    };
+    let filter = ScanFilter::from_options(&opts);
+    let found = collect_image_files_filtered(std::slice::from_ref(&dir), &filter, None);
+    let names: Vec<_> = found
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["test.png".to_string()]);
+    // Explicitly picking `test-min.png` still imports it.
+    let explicit = collect_image_files_filtered(&[dir.join("test-min.png")], &filter, None);
+    assert_eq!(explicit.len(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_32_user_renamed_preset_is_not_overridden_by_legacy_localization() {
+    let mut extreme = Preset::extreme();
+    extreme.name = "Smallest".into();
+    extreme.custom_name = true;
+    assert_eq!(extreme.display_name(Locale::En), "Smallest");
+    assert_eq!(extreme.display_name(Locale::ZhCn), "Smallest");
+
+    // Legacy config without `custom_name` still localizes shipped aliases.
+    let legacy: Preset =
+        serde_json::from_str(r#"{"id":"extreme","name":"Smallest","builtin":false,"options":{}}"#)
+            .unwrap();
+    assert!(!legacy.custom_name);
+    assert_eq!(legacy.display_name(Locale::En), "Maximum");
+    assert_eq!(legacy.display_name(Locale::ZhCn), "极限压缩");
+}
+
+#[test]
+fn overwrite_permission_is_bound_to_each_confirmed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = OptimizeOptions {
+        add_suffix: false,
+        add_subfolder: false,
+        resize_width: 1,
+        ..Default::default()
+    };
+    let mut items = Vec::new();
+    for id in 1..=3 {
+        let path = dir.path().join(format!("{id}.png"));
+        fs::write(&path, png(30)).unwrap();
+        let mut item = BatchItem::new(id, path.clone());
+        if id != 2 {
+            assert_eq!(item.prepare_overwrite(&opts), Some(path.as_path()));
+        }
+        if id == 3 {
+            fs::write(&path, png(70)).unwrap();
+        }
+        items.push(item);
+    }
+    let (tx, rx) = mpsc::channel();
+    run_batch(items, opts, Arc::new(AtomicBool::new(false)), tx);
+    let events: Vec<_> = rx.iter().collect();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, JobEvent::Finished { id: 1, .. })));
+    for id in [2, 3] {
+        assert!(events
+            .iter()
+            .any(|e| matches!(e,JobEvent::Failed{id:failed,..} if *failed==id)));
+    }
+    assert_eq!(fs::read(dir.path().join("2.png")).unwrap(), png(30));
+    assert_eq!(fs::read(dir.path().join("3.png")).unwrap(), png(70));
+}
+
+#[test]
+fn recheck_after_temp_sync_protects_external_edit_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.png");
+    fs::write(&src, png(1)).unwrap();
+    let opts = OptimizeOptions {
+        add_suffix: true,
+        suffix: "-min".into(),
+        add_subfolder: false,
+        ..Default::default()
+    };
+    let out = optimize_file(&src, &opts, &|_| {}).unwrap();
+    let fp = out.output_fingerprint.as_ref();
+    let cancel = AtomicBool::new(false);
+    let result = optimize_file_cancellable(&src, &opts, fp, Some(&cancel), &|v| {
+        if v == 0.97 {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    let result = optimize_file_with(&src, &opts, fp, &|v| {
+        if v == 0.97 {
+            fs::write(&out.output, png(99)).unwrap();
+        }
+    });
+    assert!(matches!(result, Err(Error::TargetExists(_))));
+    assert_eq!(fs::read(out.output).unwrap(), png(99));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }

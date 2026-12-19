@@ -249,8 +249,11 @@ fn retry_rules_do_not_reencode_overwritten_originals_or_expand_replacement_scope
         new_size: 80,
         width: 1,
         height: 1,
+        source_width: 1,
+        source_height: 1,
         kept_original: false,
         action: ghostie_core::OutcomeAction::Optimized,
+        output_fingerprint: None,
     };
     m.rows[0].status = Status::Done(outcome);
     m.rows[1].status = Status::Cancelled;
@@ -798,8 +801,11 @@ fn batch_items_keeps_queued_rows_pending_until_worker_progress_arrives() {
         new_size: 600,
         width: 2,
         height: 2,
+        source_width: 2,
+        source_height: 2,
         kept_original: false,
         action: ghostie_core::OutcomeAction::Optimized,
+        output_fingerprint: None,
     };
     m.event(JobEvent::Finished {
         id: ids[0].0,
@@ -957,8 +963,11 @@ fn mixed_and_cancelled_summaries_distinguish_outcomes_while_keeping_prd_progress
             new_size: new,
             width: 2,
             height: 2,
+            source_width: 2,
+            source_height: 2,
             kept_original: false,
             action: ghostie_core::OutcomeAction::Optimized,
+            output_fingerprint: None,
         })
     };
 
@@ -1207,8 +1216,11 @@ fn non_canonical_custom_dir_overwrite_is_excluded_from_reprocess() {
         new_size: 80,
         width: 2,
         height: 2,
+        source_width: 2,
+        source_height: 2,
         kept_original: false,
         action: ghostie_core::OutcomeAction::Optimized,
+        output_fingerprint: None,
     });
     assert!(
         m.candidate_items(true).is_empty(),
@@ -1229,8 +1241,11 @@ fn non_canonical_custom_dir_overwrite_is_excluded_from_reprocess() {
             new_size: 80,
             width: 2,
             height: 2,
+            source_width: 2,
+            source_height: 2,
             kept_original: false,
             action: ghostie_core::OutcomeAction::Optimized,
+            output_fingerprint: None,
         });
         assert!(
             m.candidate_items(true).is_empty(),
@@ -1361,4 +1376,260 @@ fn debounced_edit_flushes_when_delete_preset_dialog_is_cancelled() {
             .any(|p| p.id == "web" && p.options.resize_width == 1234)
     })
     .unwrap();
+}
+
+#[test]
+fn audit_ui_dimensions_warnings_presets_and_language_banner() {
+    // 20: Invalid dimension draft must not execute partial value `1`
+    let (mut app, dir, path) = start_harness(english(), 580.0);
+    let source = dir.path().join("pic.png");
+    png(&source);
+    app.on_pick_paths(vec![source.clone()]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:open-settings").unwrap();
+    app.clear("id:resize-width").unwrap();
+    app.type_text("id:resize-width", "1").unwrap();
+    app.type_text("id:resize-width", "a").unwrap();
+    assert!(app.screen().shows("Enter a whole number from 0 to 999999"));
+    app.press("id:close-settings").unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("id:recompress").unwrap();
+    assert_eq!(
+        ghostie_core::load_config_from(&path)
+            .active()
+            .options
+            .resize_width,
+        0
+    );
+    assert_eq!(
+        image::image_dimensions(dir.path().join("pic-min.png")).unwrap(),
+        (2, 2)
+    );
+
+    // Clear finished row so main-window mode_selector is visible for preset description checks.
+    app.press("id:clear").unwrap();
+
+    // 32 & 30 & 33: Rename Maximum->Smallest keeps Smallest; Balanced->JPEG updates desc; duplicate preset name blocked
+    app.press("id:open-settings").unwrap();
+    choose(&mut app, "id:preset-select", "text:Maximum");
+    choose(&mut app, "id:preset-menu", "id:rename-preset");
+    app.clear("id:preset-name").unwrap();
+    app.type_text("id:preset-name", "Smallest").unwrap();
+    app.submit("id:preset-name").unwrap();
+    app.wait(Duration::from_millis(150)).unwrap();
+    assert_eq!(
+        ghostie_core::load_config_from(&path).active().name,
+        "Smallest"
+    );
+    assert!(app.screen().shows("Smallest"));
+
+    choose(&mut app, "id:preset-select", "text:Balanced");
+    choose(&mut app, "id:output-format", "text:JPEG");
+    app.press("id:close-settings").unwrap();
+    app.wait(Duration::from_millis(150)).unwrap();
+    assert!(!app
+        .screen()
+        .shows("Balanced speed & compression · Lossless PNG for everyday use"));
+    assert!(app.screen().shows("JPEG output · Quality 92 (lossy)"));
+
+    app.press("id:open-settings").unwrap();
+    for _ in 0..2 {
+        choose(&mut app, "id:preset-menu", "id:add-preset");
+        app.clear("id:preset-name").unwrap();
+        app.type_text("id:preset-name", "For mobile").unwrap();
+        app.submit("id:preset-name").unwrap();
+        app.wait(Duration::from_millis(150)).unwrap();
+    }
+    assert_eq!(
+        ghostie_core::load_config_from(&path)
+            .presets
+            .iter()
+            .filter(|x| x.name == "For mobile")
+            .count(),
+        1
+    );
+    assert!(app
+        .screen()
+        .shows("A preset named \"For mobile\" already exists; choose a different name"));
+}
+
+#[test]
+fn audit_ui_custom_dir_warning_disabled_suffix_and_banner_locale_switch() {
+    // 28, 29, 31
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("custom_dir_source.png");
+    png(&source);
+    let mut config = english();
+    config.active_mut().options.save_mode = ghostie_core::SaveMode::Custom;
+    config.active_mut().options.custom_directory = source_dir.path().to_string_lossy().into_owned();
+    config.active_mut().options.add_subfolder = false;
+    config.active_mut().options.add_suffix = false;
+    let (mut app, _dir, _) = start_harness(config, 580.0);
+    app.answer_dialogs_myself();
+    app.on_pick_paths(vec![source]).unwrap();
+    app.press("id:drop-zone").unwrap();
+    app.wait_until("ready", Duration::from_secs(3), |s| {
+        s.enabled("id:primary-go") == Ok(true)
+    })
+    .unwrap();
+    app.press("id:open-settings").unwrap();
+    assert!(!app.screen().shows("Saves a new file, keeps originals"));
+    assert!(app.screen().shows("Overwrites original files"));
+    assert!(!app.screen().shows("example.png → example-min.png"));
+    assert!(app.screen().shows("example.png → example.png"));
+
+    app.clear("id:output-directory").unwrap();
+    app.press("id:close-settings").unwrap();
+    app.press("id:primary-go").unwrap();
+    app.wait_for("Choose an output folder first").unwrap();
+    app.press("id:open-settings").unwrap();
+    app.press("General").unwrap();
+    choose(&mut app, "id:language", "text:简体中文");
+    app.wait_for("请先选择输出目录").unwrap();
+    assert!(!app.screen().shows("Choose an output folder first"));
+}
+
+#[test]
+fn audit_model_symlinks_progress_scope_and_external_source_sync() {
+    // 23: symlink deduplication across separate accept() calls
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.png");
+    let b = dir.path().join("b.png");
+    png(&a);
+    png(&b);
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias.png");
+        std::os::unix::fs::symlink(&a, &alias).unwrap();
+        let mut m = Model::new(english());
+        assert_eq!(m.accept(vec![a.clone()]).len(), 1);
+        assert_eq!(m.accept(vec![alias]).len(), 0);
+        assert_eq!(m.rows.len(), 1);
+    }
+
+    // 26: appending new rows mid-batch must not regress running progress or stop counts
+    let mut m = Model::new(english());
+    m.accept(vec![a.clone()]);
+    m.rows[0].status = Status::Pending;
+    m.batch_items(false);
+    m.running = true;
+    m.event(JobEvent::Progress {
+        id: m.rows[0].id,
+        progress: 0.6,
+    });
+    assert!((m.overall_progress() - 0.6).abs() < 1e-4);
+    assert_eq!(m.batch_total(), 1);
+    m.accept(vec![b]);
+    assert!((m.overall_progress() - 0.6).abs() < 1e-4);
+    assert_eq!(m.batch_total(), 1);
+
+    // 27: Finished event syncs row.original_size and row.dimensions to actual processed source
+    m.rows[0].original_size = 86;
+    m.rows[0].dimensions = Some((2, 2));
+    m.event(JobEvent::Finished {
+        id: m.rows[0].id,
+        outcome: ghostie_core::OptimizeOutcome {
+            output: dir.path().join("a-min.png"),
+            original_size: 129,
+            new_size: 76,
+            width: 4,
+            height: 4,
+            source_width: 4,
+            source_height: 4,
+            kept_original: false,
+            action: ghostie_core::OutcomeAction::Optimized,
+            output_fingerprint: None,
+        },
+    });
+    assert_eq!(m.rows[0].original_size, 129);
+    assert_eq!(m.rows[0].dimensions, Some((4, 4)));
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_ui_partial_permission_denied_warns_and_clear_cancels_paste() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    // 22: partially unreadable folder still imports readable images AND shows warning banner
+    let dir = tempfile::tempdir().unwrap();
+    let ok_file = dir.path().join("ok.png");
+    let locked_dir = dir.path().join("locked");
+    fs::create_dir_all(&locked_dir).unwrap();
+    png(&ok_file);
+    png(&locked_dir.join("hidden.png"));
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (mut app, _cfg_dir, _) = start_harness(english(), 580.0);
+    app.on_pick_paths(vec![dir.path().to_path_buf()]).unwrap();
+    app.press("id:open-folder").unwrap();
+    app.wait_until("ok row imported", Duration::from_secs(3), |s| {
+        s.shows("ok.png")
+    })
+    .unwrap();
+    app.wait_for("Some files or folders could not be read due to permissions and were skipped")
+        .unwrap();
+
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 25: clearing list right after pasting a huge text payload cancels the paste before import,
+    // while a subsequent paste after clear succeeds.
+    let paste_dir = tempfile::tempdir().unwrap();
+    let cfg_path = paste_dir.path().join("config.json");
+    let mut cfg = english();
+    cfg.normalize();
+    ghostie_core::save_config_to(&cfg, &cfg_path).unwrap();
+    let captured = cfg_path.to_string_lossy().to_string();
+    let source = paste_dir.path().join("a.png");
+    let extra = paste_dir.path().join("extra.png");
+    png(&source);
+    png(&extra);
+    let mut lines = String::with_capacity(60_000 * 18 + 128);
+    for i in 0..60_000 {
+        lines.push_str("/nonexistent/path/");
+        lines.push_str(&i.to_string());
+        lines.push('\n');
+    }
+    lines.push_str(&extra.to_string_lossy());
+    lines.push('\n');
+    let clipboard = std::sync::Arc::new(nsh_core::clipboard::MemoryClipboard::new(Some(lines)));
+    let mut engine = EngineConfig::new(Root::new::<Harness>(move || HarnessProps {
+        load_path: captured.clone().into(),
+        save_path: captured.clone().into(),
+    }));
+    engine.viewport = size(px(580.0), px(660.0));
+    engine.environment.os = Os::MacOs;
+    engine.environment.idiom = Idiom::Desktop;
+    engine.environment.window = engine.viewport;
+    engine.clipboard = Some(clipboard.clone());
+    let mut paste_app = Headless::start(engine).unwrap();
+    paste_app.first_render().unwrap();
+    paste_app.on_pick_paths(vec![source]).unwrap();
+    paste_app.press("id:drop-zone").unwrap();
+    paste_app
+        .wait_until("initial import", Duration::from_secs(3), |s| {
+            s.enabled("id:primary-go") == Ok(true)
+        })
+        .unwrap();
+    paste_app.press("id:paste").unwrap();
+    paste_app.press("id:clear").unwrap();
+    paste_app.wait(Duration::from_millis(350)).unwrap();
+    assert!(
+        !paste_app.screen().shows("extra.png"),
+        "stale paste before clear must not re-add extra.png"
+    );
+    assert!(paste_app.screen().shows("Drop images or folders here"));
+
+    // A fresh paste after clear must work normally.
+    paste_app.set_clipboard(Some(extra.to_string_lossy().into_owned()));
+    paste_app.press_key("mod+v").unwrap();
+    paste_app
+        .wait_until("post-clear paste succeeds", Duration::from_secs(3), |s| {
+            s.shows("extra.png")
+        })
+        .unwrap();
 }
